@@ -4,6 +4,7 @@ import {
   getServerBaseUrl,
   getStoredAuth,
   getStoredTheme,
+  inferSubpathPrefix,
   setServerBaseUrl,
   subscribeAuthChange,
   type StoredAuthSession,
@@ -51,7 +52,11 @@ function parseInitialRoute(): { page: PageId; params: RouteParams } {
   if (typeof window === 'undefined') {
     return { page: 'dashboard', params: {} };
   }
-  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as PageId;
+  const prefix = inferSubpathPrefix();
+  const relPath = prefix && window.location.pathname.startsWith(prefix)
+    ? window.location.pathname.slice(prefix.length)
+    : window.location.pathname;
+  const seg = relPath.replace(/^\/+|\/+$/g, '').split('/')[0] as PageId;
   const page: PageId = VALID_PAGES.includes(seg) ? seg : 'dashboard';
   const sp = new URLSearchParams(window.location.search);
   const params: RouteParams = {};
@@ -81,7 +86,8 @@ function buildRouteUrl(page: PageId, params: RouteParams): string {
   if (page === 'kb' && params.kbDocId) sp.set('doc', params.kbDocId);
   if (page === 'settings' && params.settingsTab) sp.set('tab', params.settingsTab);
   const qs = sp.toString();
-  return `/${page}${qs ? `?${qs}` : ''}`;
+  const prefix = inferSubpathPrefix();
+  return `${prefix}/${page}${qs ? `?${qs}` : ''}`;
 }
 
 interface AppContextValue {

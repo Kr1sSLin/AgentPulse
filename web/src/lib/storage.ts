@@ -98,9 +98,18 @@ export function normalizeBaseUrl(raw: string): string {
   return trimmed.replace(/\/+$/, '');
 }
 
+export function inferSubpathPrefix(): string {
+  if (typeof window === 'undefined' || !window.location?.pathname) return '';
+  const proto = window.location.protocol;
+  if (proto !== 'http:' && proto !== 'https:') return '';
+  const m = window.location.pathname.match(/^\/(agentpulse)(?:\/|$)/i);
+  return m ? `/${m[1]}` : '';
+}
+
 export function getServerBaseUrl(): string {
   const raw = storageGet(BASE_URL_STORAGE_KEY);
-  return raw ? normalizeBaseUrl(raw) : '';
+  if (raw) return normalizeBaseUrl(raw);
+  return inferSubpathPrefix();
 }
 
 export function setServerBaseUrl(url: string): string {
