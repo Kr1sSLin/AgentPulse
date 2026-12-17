@@ -1,0 +1,7 @@
+# 将 example.com 替换为你自己的域名
+# example.com {
+#     encode zstd gzip
+#     reverse_proxy agentpulse:8080 {
+#         flush_interval -1
+#     }
+# }

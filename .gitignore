@@ -1,0 +1,35 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Go builds & coverage
+bin/
+dist/
+*.exe
+*.out
+coverage.txt
+
+# Local runtime data & secrets
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+*.key
+*.pem
+
+# Node / Web / Desktop
+node_modules/
+web/dist/
+desktop/src-tauri/target/
+
+# Flutter / Mobile
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins*
+*.apk
+*.aab
