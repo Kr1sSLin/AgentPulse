@@ -3,11 +3,18 @@ use std::sync::Arc;
 use tauri::{AppHandle, State};
 
 use crate::mcp_snippets::{build_mcp_snippets, MCPSnippets};
-use crate::sidecar::{DaemonRuntimeStatus, LocalDaemonConfig, SidecarManager};
+use crate::sidecar::{
+    pick_local_directory, DaemonRuntimeStatus, LocalDaemonConfig, LocalGitRepoInfo, SidecarManager,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutostartResult {
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PickDirectoryResult {
+    pub path: Option<String>,
 }
 
 #[tauri::command]
@@ -79,4 +86,39 @@ pub fn desktop_set_autostart(
 ) -> Result<AutostartResult, String> {
     let actual = sidecar.set_autostart_enabled(&app, enabled)?;
     Ok(AutostartResult { enabled: actual })
+}
+
+#[tauri::command]
+pub async fn desktop_pick_directory(
+    title: Option<String>,
+) -> Result<PickDirectoryResult, String> {
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        pick_local_directory(title.as_deref())
+    })
+    .await
+    .map_err(|e| format!("failed to run directory picker: {e}"))??;
+    Ok(PickDirectoryResult { path })
+}
+
+#[tauri::command]
+pub async fn desktop_inspect_git_repo(
+    sidecar: State<'_, Arc<SidecarManager>>,
+    path: String,
+) -> Result<LocalGitRepoInfo, String> {
+    let manager = Arc::clone(sidecar.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.inspect_git_repo(&path))
+        .await
+        .map_err(|e| format!("failed to inspect git repo: {e}"))?
+}
+
+#[tauri::command]
+pub async fn desktop_scan_git_repos(
+    sidecar: State<'_, Arc<SidecarManager>>,
+    root_path: String,
+    max_depth: Option<u32>,
+) -> Result<Vec<LocalGitRepoInfo>, String> {
+    let manager = Arc::clone(sidecar.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.scan_git_repos(&root_path, max_depth))
+        .await
+        .map_err(|e| format!("failed to scan git repos: {e}"))?
 }

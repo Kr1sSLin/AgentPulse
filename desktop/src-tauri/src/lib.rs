@@ -44,6 +44,9 @@ pub fn run() {
             commands::desktop_control_daemon,
             commands::desktop_get_mcp_snippets,
             commands::desktop_set_autostart,
+            commands::desktop_pick_directory,
+            commands::desktop_inspect_git_repo,
+            commands::desktop_scan_git_repos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building AgentPulse desktop application");

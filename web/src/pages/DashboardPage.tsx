@@ -1,18 +1,22 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertOctagon,
   ArrowRight,
   CheckCircle2,
+  FileCode2,
   FolderGit2,
   FolderKanban,
+  FolderOpen,
   GitBranch,
   HardDrive,
   Laptop,
   Link2,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { ActivityDay, Device, Project, ProjectStatus } from '@shared/contracts';
@@ -25,6 +29,7 @@ import {
   listProjectBindings,
   updateProject,
 } from '@/lib/api';
+import { desktopBridge } from '@/lib/desktopBridge';
 import {
   agentBadgeClasses,
   agentLabel,
@@ -32,7 +37,9 @@ import {
   formatRelativeTime,
   priorityBadgeClasses,
 } from '@/lib/format';
+import { parseGitConfigText, parseGitRepoInput } from '@/lib/gitRepo';
 import { useApp } from '@/context/AppContext';
+import { ImportGitRepoModal } from '@/components/ImportGitRepoModal';
 import { Modal } from '@/components/Modal';
 
 const PROJECT_COLORS = [
@@ -89,6 +96,7 @@ export const DashboardPage: React.FC = () => {
   });
 
   // Project create/edit modal
+  const [importGitModalOpen, setImportGitModalOpen] = useState(false);
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [projName, setProjName] = useState('');
@@ -96,12 +104,19 @@ export const DashboardPage: React.FC = () => {
   const [projGitFP, setProjGitFP] = useState('');
   const [projStatus, setProjStatus] = useState<ProjectStatus>('active');
   const [projColor, setProjColor] = useState(PROJECT_COLORS[0]);
+  const [projPickingLocal, setProjPickingLocal] = useState(false);
+  const projGitConfigInputRef = useRef<HTMLInputElement | null>(null);
 
   // Project bindings modal
   const [bindingProject, setBindingProject] = useState<Project | null>(null);
   const [bindDeviceId, setBindDeviceId] = useState('');
   const [bindLocalPath, setBindLocalPath] = useState('');
   const [bindGitFP, setBindGitFP] = useState('');
+  const [bindPickingLocal, setBindPickingLocal] = useState(false);
+
+  const isDesktop = desktopBridge.isDesktop();
+  const parsedProjGit = useMemo(() => parseGitRepoInput(projGitFP), [projGitFP]);
+  const parsedBindGit = useMemo(() => parseGitRepoInput(bindGitFP), [bindGitFP]);
 
   const bindingsQuery = useQuery({
     queryKey: ['project-bindings', bindingProject?.id],
@@ -111,11 +126,12 @@ export const DashboardPage: React.FC = () => {
 
   const saveProjectMutation = useMutation({
     mutationFn: async () => {
+      const normalizedFP = parsedProjGit.fingerprint || projGitFP.trim();
       if (editingProject) {
         return updateProject(editingProject.id, {
           name: projName.trim(),
           description: projDesc.trim(),
-          git_fingerprint: projGitFP.trim(),
+          git_fingerprint: normalizedFP,
           status: projStatus,
           color: projColor,
         });
@@ -123,7 +139,7 @@ export const DashboardPage: React.FC = () => {
       return createProject({
         name: projName.trim(),
         description: projDesc.trim(),
-        git_fingerprint: projGitFP.trim(),
+        git_fingerprint: normalizedFP,
         status: projStatus,
         color: projColor,
       });
@@ -154,7 +170,7 @@ export const DashboardPage: React.FC = () => {
       createProjectBinding(bindingProject!.id, {
         device_id: bindDeviceId,
         local_path: bindLocalPath.trim(),
-        git_fingerprint: bindGitFP.trim(),
+        git_fingerprint: parsedBindGit.fingerprint || bindGitFP.trim(),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['project-bindings', bindingProject?.id] });
@@ -220,6 +236,79 @@ export const DashboardPage: React.FC = () => {
     setBindDeviceId(devices[0]?.id ?? '');
     setBindLocalPath('');
     setBindGitFP(p.git_fingerprint || '');
+  };
+
+  const handlePickLocalRepoForProject = async () => {
+    setProjPickingLocal(true);
+    try {
+      const picked = await desktopBridge.pickDirectory('选择本地 Git 仓库目录');
+      if (!picked.path) return;
+      const info = await desktopBridge.inspectGitRepo(picked.path);
+      if (!info.is_git_repo) {
+        pushToast('error', '所选目录不是 Git 仓库', picked.path);
+        return;
+      }
+      if (info.fingerprint) {
+        setProjGitFP(info.fingerprint);
+        pushToast('success', '已自动识别 Git 指纹', info.fingerprint);
+      } else {
+        pushToast(
+          'info',
+          '仓库尚未配置远程地址且无提交记录',
+          '请先执行一次 git commit 或配置 remote 后再识别指纹',
+        );
+      }
+      if (!projName.trim() && info.repo_name) {
+        setProjName(info.repo_name);
+      }
+    } catch (err) {
+      pushToast('error', '识别本地 Git 仓库失败', (err as Error).message);
+    } finally {
+      setProjPickingLocal(false);
+    }
+  };
+
+  const handleProjectGitConfigFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseGitConfigText(text);
+      if (!parsed || !parsed.parsed.fingerprint) {
+        pushToast('error', '未能提取 Git 远程地址', '请确认选择的是仓库的 .git/config 文件');
+        return;
+      }
+      setProjGitFP(parsed.remoteUrl);
+      if (!projName.trim() && parsed.parsed.repoName) {
+        setProjName(parsed.parsed.repoName);
+      }
+      pushToast('success', '已自动提取 Git 仓库指纹', parsed.parsed.fingerprint);
+    } catch (err) {
+      pushToast('error', '读取 .git/config 失败', (err as Error).message);
+    }
+  };
+
+  const handlePickLocalDirForBinding = async () => {
+    setBindPickingLocal(true);
+    try {
+      const picked = await desktopBridge.pickDirectory('选择要绑定的本地工作目录');
+      if (!picked.path) return;
+      setBindLocalPath(picked.path);
+      try {
+        const info = await desktopBridge.inspectGitRepo(picked.path);
+        if (info.is_git_repo && info.fingerprint) {
+          setBindGitFP(info.fingerprint);
+          pushToast('success', '已自动识别该目录的 Git 指纹', info.fingerprint);
+        }
+      } catch {
+        // Non-git directory binding is valid without fingerprint.
+      }
+    } catch (err) {
+      pushToast('error', '选择本地目录失败', (err as Error).message);
+    } finally {
+      setBindPickingLocal(false);
+    }
   };
 
   const resolveDeviceProjectName = (dev: Device) => {
@@ -439,19 +528,41 @@ export const DashboardPage: React.FC = () => {
               跨设备按 Git 指纹自动归集，非 Git 目录可点击「目录映射」手动绑定
             </p>
           </div>
-          <button type="button" onClick={openCreateProject} className="ap-btn-primary py-1.5 text-xs">
-            <Plus className="h-3.5 w-3.5" />
-            新建项目
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportGitModalOpen(true)}
+              className="ap-btn-primary py-1.5 text-xs"
+            >
+              <FolderGit2 className="h-3.5 w-3.5" />
+              添加 Git 仓库
+            </button>
+            <button type="button" onClick={openCreateProject} className="ap-btn-secondary py-1.5 text-xs">
+              <Plus className="h-3.5 w-3.5" />
+              手动新建项目
+            </button>
+          </div>
         </div>
 
         {projectCards.length === 0 ? (
           <div className="ap-card p-8 text-center">
-            <p className="text-sm text-slate-500">暂无项目。创建一个项目或启动本地 Daemon 自动识别 Git 仓库。</p>
-            <button type="button" onClick={openCreateProject} className="ap-btn-primary mt-3 text-xs">
-              <Plus className="h-3.5 w-3.5" />
-              创建第一个项目
-            </button>
+            <p className="text-sm text-slate-500">
+              暂无项目。直接添加 Git 仓库即可自动识别指纹，或启动本地 Daemon 自动归集。
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportGitModalOpen(true)}
+                className="ap-btn-primary text-xs"
+              >
+                <FolderGit2 className="h-3.5 w-3.5" />
+                添加 Git 仓库（自动识别）
+              </button>
+              <button type="button" onClick={openCreateProject} className="ap-btn-secondary text-xs">
+                <Plus className="h-3.5 w-3.5" />
+                手动新建项目
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
@@ -800,16 +911,63 @@ export const DashboardPage: React.FC = () => {
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Git 规范化指纹（可选，如 github.com/user/repo）
-            </label>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                Git 仓库地址 / 指纹（可选，自动识别）
+              </label>
+              <div className="flex items-center gap-2.5">
+                {isDesktop && (
+                  <button
+                    type="button"
+                    disabled={projPickingLocal}
+                    onClick={() => void handlePickLocalRepoForProject()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                  >
+                    {projPickingLocal ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3 w-3" />
+                    )}
+                    选择本地仓库
+                  </button>
+                )}
+                <input
+                  ref={projGitConfigInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(e) => void handleProjectGitConfigFile(e)}
+                />
+                <button
+                  type="button"
+                  onClick={() => projGitConfigInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-sky-600 hover:underline dark:text-slate-400 dark:hover:text-sky-400"
+                >
+                  <FileCode2 className="h-3 w-3" />
+                  读取 .git/config
+                </button>
+              </div>
+            </div>
             <input
               type="text"
               value={projGitFP}
-              onChange={(e) => setProjGitFP(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setProjGitFP(val);
+                const next = parseGitRepoInput(val);
+                if (!editingProject && next.repoName && (!projName.trim() || projName === parsedProjGit.repoName)) {
+                  setProjName(next.repoName);
+                }
+              }}
               className="ap-input font-mono text-xs"
-              placeholder="github.com/owner/repo"
+              placeholder="粘贴 https://github.com/owner/repo、git@github.com:owner/repo.git 或 git clone ..."
             />
+            {parsedProjGit.fingerprint && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-md bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-700 dark:text-emerald-300">
+                <Sparkles className="h-3 w-3 shrink-0" />
+                <span>已自动识别指纹：</span>
+                <code className="font-mono font-semibold">{parsedProjGit.fingerprint}</code>
+              </div>
+            )}
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -897,15 +1055,20 @@ export const DashboardPage: React.FC = () => {
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                  可选 Git 指纹覆盖
+                  可选 Git 仓库地址 / 指纹覆盖
                 </label>
                 <input
                   type="text"
                   value={bindGitFP}
                   onChange={(e) => setBindGitFP(e.target.value)}
-                  placeholder="留空用于纯非 Git 目录"
+                  placeholder="留空用于纯非 Git 目录，或粘贴仓库链接"
                   className="ap-input py-1.5 font-mono text-xs"
                 />
+                {parsedBindGit.normalizedFromUrl && (
+                  <div className="mt-1 font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                    识别指纹：{parsedBindGit.fingerprint}
+                  </div>
+                )}
               </div>
             </div>
             <div>
@@ -921,6 +1084,21 @@ export const DashboardPage: React.FC = () => {
                   placeholder="例如：C:\Projects\my-notes 或 /home/dev/workspace/proto"
                   className="ap-input py-1.5 font-mono text-xs"
                 />
+                {isDesktop && (
+                  <button
+                    type="button"
+                    disabled={bindPickingLocal}
+                    onClick={() => void handlePickLocalDirForBinding()}
+                    className="ap-btn-secondary shrink-0 py-1.5 text-xs"
+                  >
+                    {bindPickingLocal ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    )}
+                    选择目录
+                  </button>
+                )}
                 <button
                   type="submit"
                   disabled={addBindingMutation.isPending || !bindDeviceId}
@@ -978,6 +1156,13 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </Modal>
+
+      <ImportGitRepoModal
+        open={importGitModalOpen}
+        onClose={() => setImportGitModalOpen(false)}
+        existingProjects={projectCards.map((c) => c.project)}
+        devices={devices}
+      />
     </div>
   );
 };

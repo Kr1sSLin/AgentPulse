@@ -17,6 +17,7 @@ import (
 
 	"github.com/agentpulse/agent-daemon/internal/config"
 	"github.com/agentpulse/agent-daemon/internal/daemon"
+	"github.com/agentpulse/agent-daemon/internal/gitmeta"
 	"github.com/agentpulse/agent-daemon/internal/mcp"
 	"github.com/agentpulse/agent-daemon/internal/outbox"
 	"github.com/agentpulse/agent-daemon/internal/redactor"
@@ -46,6 +47,8 @@ func main() {
 		err = runSync(args)
 	case "status":
 		err = runStatus(args)
+	case "repo":
+		err = runRepo(args)
 	case "mcp-config":
 		err = runMCPConfig(args)
 	case "version", "--version", "-v":
@@ -78,6 +81,7 @@ Commands:
   mcp         Run stdio JSON-RPC 2.0 unified MCP server (for Antigravity, Claude Code, Codex)
   sync        Trigger one immediate scan + push + pull cycle
   status      Show local daemon config, outbox queue, tracked files, and cache stats
+  repo        Inspect, scan, or register local Git repositories (auto-detects fingerprint)
   mcp-config  Print copy-pasteable MCP config snippets for Antigravity, Claude Code, and Codex
   version     Print binary version
 
@@ -390,5 +394,208 @@ func runMCPConfig(args []string) error {
 	fmt.Printf("[mcp_servers.agentpulse]\ncommand = \"%s\"\nargs = [\"mcp\", \"--config\", \"%s\"]\n",
 		tomlEscape(binPath), tomlEscape(resolvedCfg))
 
+	return nil
+}
+
+func runRepo(args []string) error {
+	if len(args) == 0 {
+		printRepoUsage()
+		return fmt.Errorf("missing repo subcommand (expected: inspect, scan, or add)")
+	}
+	action := args[0]
+	rest := args[1:]
+	switch action {
+	case "inspect":
+		return runRepoInspect(rest)
+	case "scan":
+		return runRepoScan(rest)
+	case "add":
+		return runRepoAdd(rest)
+	case "-h", "--help", "help":
+		printRepoUsage()
+		return nil
+	default:
+		printRepoUsage()
+		return fmt.Errorf("unknown repo subcommand: %s", action)
+	}
+}
+
+func printRepoUsage() {
+	fmt.Fprintf(os.Stderr, `Usage:
+  agentpulse repo inspect [--json] [path]         Inspect a local Git directory and print its normalized fingerprint
+  agentpulse repo scan [--json] [--depth 2] [dir] Scan a directory for Git repositories
+  agentpulse repo add [--config <path>] [--no-sync] [path]
+                                                  Add a local Git repository to watch_workspaces and sync immediately
+`)
+}
+
+func resolveTargetDir(positional []string) (string, error) {
+	target := "."
+	if len(positional) > 0 && strings.TrimSpace(positional[0]) != "" {
+		target = config.ExpandPath(positional[0])
+	}
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve path %q: %w", target, err)
+	}
+	return abs, nil
+}
+
+func runRepoInspect(args []string) error {
+	fs := flag.NewFlagSet("repo inspect", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Output Git metadata as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	target, err := resolveTargetDir(fs.Args())
+	if err != nil {
+		return err
+	}
+	info, err := gitmeta.InspectDir(target)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(info)
+	}
+	if !info.IsGitRepo {
+		fmt.Printf("Not a Git repository: %s\n", target)
+		return nil
+	}
+	fmt.Printf("Repo Name:    %s\n", info.RepoName)
+	fmt.Printf("Repo Root:    %s\n", info.RepoRoot)
+	fmt.Printf("Fingerprint:  %s\n", info.Fingerprint)
+	if info.RemoteURL != "" {
+		fmt.Printf("Remote URL:   %s\n", info.RemoteURL)
+	} else {
+		fmt.Printf("Remote URL:   (none — using root commit fingerprint)\n")
+	}
+	if info.Branch != "" {
+		fmt.Printf("Branch:       %s (%s)\n", info.Branch, info.HeadCommit)
+	}
+	return nil
+}
+
+func runRepoScan(args []string) error {
+	fs := flag.NewFlagSet("repo scan", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "Output discovered repositories as JSON array")
+	maxDepth := fs.Int("depth", 2, "Maximum directory depth to scan (1-5)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	target, err := resolveTargetDir(fs.Args())
+	if err != nil {
+		return err
+	}
+	repos, err := gitmeta.ScanDirForRepos(target, *maxDepth)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(repos)
+	}
+	if len(repos) == 0 {
+		fmt.Printf("No Git repositories found under %s\n", target)
+		return nil
+	}
+	for _, r := range repos {
+		fp := r.Fingerprint
+		if fp == "" {
+			fp = "(no commits / no remote)"
+		}
+		fmt.Printf("- %-24s %-38s %s\n", r.RepoName, fp, r.RepoRoot)
+	}
+	return nil
+}
+
+func runRepoAdd(args []string) error {
+	fs := flag.NewFlagSet("repo add", flag.ContinueOnError)
+	cfgPath := fs.String("config", config.DefaultConfigPath(), "Config file path")
+	noSync := fs.Bool("no-sync", false, "Only add to config without triggering an immediate sync")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	target, err := resolveTargetDir(fs.Args())
+	if err != nil {
+		return err
+	}
+	info, err := gitmeta.InspectDir(target)
+	if err != nil {
+		return err
+	}
+	repoPath := target
+	if info.IsGitRepo && info.RepoRoot != "" {
+		repoPath = info.RepoRoot
+	}
+
+	resolvedCfgPath := config.ExpandPath(*cfgPath)
+	cfg, _, err := config.LoadOrDefault(resolvedCfgPath)
+	if err != nil {
+		return err
+	}
+
+	normAdd := filepath.ToSlash(filepath.Clean(repoPath))
+	already := false
+	for _, existing := range cfg.WatchWorkspaces {
+		normExisting := filepath.ToSlash(filepath.Clean(config.ExpandPath(existing)))
+		if strings.EqualFold(normExisting, normAdd) && runtime.GOOS == "windows" {
+			already = true
+			break
+		}
+		if normExisting == normAdd {
+			already = true
+			break
+		}
+	}
+	if !already {
+		cfg.WatchWorkspaces = append(cfg.WatchWorkspaces, repoPath)
+		if err := cfg.Save(resolvedCfgPath); err != nil {
+			return err
+		}
+	}
+
+	fmt.Printf("Repository:   %s\n", info.RepoName)
+	fmt.Printf("Path:         %s\n", repoPath)
+	if info.Fingerprint != "" {
+		fmt.Printf("Fingerprint:  %s\n", info.Fingerprint)
+	} else {
+		fmt.Printf("Fingerprint:  (none — bound by local path)\n")
+	}
+	if already {
+		fmt.Printf("Watch Config: already present in %s\n", resolvedCfgPath)
+	} else {
+		fmt.Printf("Watch Config: added to %s\n", resolvedCfgPath)
+	}
+
+	if *noSync || strings.TrimSpace(cfg.DeviceToken) == "" {
+		return nil
+	}
+
+	st, err := outbox.Open(cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	red, err := redactor.New(&cfg.Redactor)
+	if err != nil {
+		return err
+	}
+	client := syncclient.New(cfg.ServerURL, cfg.DeviceToken)
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	d := daemon.New(cfg, st, client, red, logger)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	report, err := d.RunOnce(ctx)
+	if err != nil {
+		return err
+	}
+	if report.PushError != "" {
+		return fmt.Errorf("sync push failed: %s", report.PushError)
+	}
+	fmt.Printf("Sync Status:  synced to %s\n", cfg.ServerURL)
 	return nil
 }

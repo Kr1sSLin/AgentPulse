@@ -168,14 +168,23 @@ func NormalizeLocalPath(p string) string {
 	return p
 }
 
-// NormalizeGitFingerprint canonicalizes Git remote URLs (SSH/HTTPS/git://) into a unified fingerprint.
+// NormalizeGitFingerprint canonicalizes Git remote URLs (SSH/HTTPS/git://), browser web URLs,
+// or pasted `git clone` commands into a unified fingerprint.
 // Examples:
 //   - git@github.com:User/Repo.git -> github.com/user/repo
 //   - https://github.com/User/Repo.git -> github.com/user/repo
+//   - https://github.com/User/Repo/tree/main?tab=readme#top -> github.com/user/repo
+//   - https://gitlab.com/Org/Sub/Repo/-/merge_requests/1 -> gitlab.com/org/sub/repo
+//   - git clone -b dev https://github.com/User/Repo.git -> github.com/user/repo
 //   - ssh://git@gitlab.com:2222/Org/Sub/Repo.git -> gitlab.com/org/sub/repo
-//   - sha256:abcdef (root commit fallback) -> sha256:abcdef
+//   - sha256:abcdef / root:abcdef (root commit fallback) -> sha256:abcdef / root:abcdef
 func NormalizeGitFingerprint(raw string) string {
 	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = extractGitCloneTarget(s)
+	s = strings.Trim(strings.TrimSpace(s), `"'`)
 	if s == "" {
 		return ""
 	}
@@ -183,6 +192,12 @@ func NormalizeGitFingerprint(raw string) string {
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "commit:") || strings.HasPrefix(lower, "sha1:") || strings.HasPrefix(lower, "sha256:") {
 		return lower
+	}
+
+	// Strip URL query string and fragment if present
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+		lower = strings.ToLower(s)
 	}
 
 	// Strip scheme if present
@@ -218,12 +233,86 @@ func NormalizeGitFingerprint(raw string) string {
 		}
 	}
 
+	s = strings.ReplaceAll(s, "\\", "/")
+	s = strings.Trim(s, "/")
+	if slashIdx := strings.Index(s, "/"); slashIdx > 0 {
+		host := s[:slashIdx]
+		repoPath := stripGitForgeWebSubpath(s[slashIdx+1:])
+		if repoPath != "" {
+			s = host + "/" + repoPath
+		} else {
+			s = host
+		}
+	}
 	s = strings.TrimSuffix(s, "/")
 	if strings.HasSuffix(strings.ToLower(s), ".git") {
 		s = s[:len(s)-4]
 	}
 	s = strings.TrimSuffix(s, "/")
 	return strings.ToLower(s)
+}
+
+func extractGitCloneTarget(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "git") || !strings.EqualFold(fields[1], "clone") {
+		return s
+	}
+	flagsWithValue := map[string]struct{}{
+		"-b": {}, "--branch": {},
+		"--depth": {}, "--shallow-since": {}, "--shallow-exclude": {},
+		"--reference": {}, "--reference-if-able": {},
+		"-o": {}, "--origin": {},
+		"-u": {}, "--upload-pack": {},
+		"-c": {}, "--config": {},
+		"--separate-git-dir": {}, "--filter": {}, "--template": {},
+		"-j": {}, "--jobs": {},
+	}
+	for i := 2; i < len(fields); i++ {
+		tok := fields[i]
+		if tok == "--" {
+			if i+1 < len(fields) {
+				return fields[i+1]
+			}
+			break
+		}
+		if strings.HasPrefix(tok, "-") {
+			if !strings.Contains(tok, "=") {
+				if _, needsVal := flagsWithValue[tok]; needsVal {
+					i++
+				}
+			}
+			continue
+		}
+		return tok
+	}
+	return s
+}
+
+func stripGitForgeWebSubpath(repoPath string) string {
+	rawParts := strings.Split(strings.Trim(repoPath, "/"), "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) < 3 {
+		return strings.Join(parts, "/")
+	}
+	// GitLab web routes always use `/-/` after arbitrary subgroup depth.
+	for i := 2; i < len(parts); i++ {
+		if parts[i] == "-" {
+			return strings.Join(parts[:i], "/")
+		}
+	}
+	// Common forge web UI subpaths right after owner/repo.
+	switch strings.ToLower(parts[2]) {
+	case "tree", "blob", "commits", "commit", "pull", "pulls", "issues",
+		"releases", "actions", "wiki", "compare", "blame", "raw", "src",
+		"merge_requests", "pipelines":
+		return strings.Join(parts[:2], "/")
+	}
+	return strings.Join(parts, "/")
 }
 
 func isAllDigits(s string) bool {

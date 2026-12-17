@@ -536,6 +536,22 @@ export interface MCPSnippets {
   codex_toml: string;
 }
 
+export interface LocalGitRepoInfo {
+  is_git_repo: boolean;
+  repo_root: string;
+  remote_url: string;
+  fingerprint: string;
+  repo_name: string;
+  branch: string;
+  head_commit: string;
+  is_dirty: boolean;
+  touched_files: string[];
+}
+
+export interface PickDirectoryResult {
+  path: string | null;
+}
+
 export const TAURI_COMMANDS = {
   GET_DAEMON_STATUS: 'desktop_get_daemon_status',
   LOAD_LOCAL_CONFIG: 'desktop_load_local_config',
@@ -543,6 +559,9 @@ export const TAURI_COMMANDS = {
   CONTROL_DAEMON: 'desktop_control_daemon',
   GET_MCP_SNIPPETS: 'desktop_get_mcp_snippets',
   SET_AUTOSTART: 'desktop_set_autostart',
+  PICK_DIRECTORY: 'desktop_pick_directory',
+  INSPECT_GIT_REPO: 'desktop_inspect_git_repo',
+  SCAN_GIT_REPOS: 'desktop_scan_git_repos',
 } as const;
 
 // ==================== Phase 5: Webhooks, Settings & Retention ====================

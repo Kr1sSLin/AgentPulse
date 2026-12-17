@@ -60,6 +60,26 @@ func TestCanonicalizeRemoteURL(t *testing.T) {
 			want: "github.com/agentpulse/core",
 		},
 		{
+			name: "browser url with tree subpath query and fragment",
+			raw:  "https://github.com/KrisDev/AgentPulse/tree/main?tab=readme#top",
+			want: "github.com/krisdev/agentpulse",
+		},
+		{
+			name: "gitlab subgroup web url",
+			raw:  "https://gitlab.com/Org/SubGroup/Repo/-/tree/main",
+			want: "gitlab.com/org/subgroup/repo",
+		},
+		{
+			name: "pasted git clone command",
+			raw:  "git clone --depth 1 -b dev git@github.com:KrisDev/AgentPulse.git local-dir",
+			want: "github.com/krisdev/agentpulse",
+		},
+		{
+			name: "root commit hash preserved",
+			raw:  "root:ABCDEF123456",
+			want: "root:abcdef123456",
+		},
+		{
 			name: "empty",
 			raw:  "",
 			want: "",
@@ -153,11 +173,73 @@ func TestInspectDirNonGitAndGitRepo(t *testing.T) {
 	if info.Fingerprint != "github.com/krisdev/agentpulse" {
 		t.Fatalf("expected fingerprint github.com/krisdev/agentpulse, got %q", info.Fingerprint)
 	}
+	if info.RepoName != "AgentPulse" {
+		t.Fatalf("expected preserved repo name AgentPulse, got %q", info.RepoName)
+	}
 	if !info.IsDirty {
 		t.Fatalf("expected IsDirty=true")
 	}
 	if len(info.TouchedFiles) < 2 {
 		t.Fatalf("expected at least 2 touched files, got %v", info.TouchedFiles)
+	}
+}
+
+func TestScanDirForRepos(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not in PATH")
+	}
+
+	workspace := t.TempDir()
+	// Repo A: has remote origin
+	repoA := filepath.Join(workspace, "alpha-app")
+	if err := os.MkdirAll(repoA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoA, "init", "-b", "main")
+	mustGit(t, repoA, "remote", "add", "origin", "https://github.com/KrisDev/AlphaApp.git")
+
+	// Repo B: local-only repo (no remote, has root commit) nested inside group/
+	repoB := filepath.Join(workspace, "group", "beta-local")
+	if err := os.MkdirAll(repoB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoB, "init", "-b", "main")
+	mustGit(t, repoB, "config", "user.email", "test@agentpulse.local")
+	mustGit(t, repoB, "config", "user.name", "AgentPulse Test")
+	if err := os.WriteFile(filepath.Join(repoB, "README.md"), []byte("beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repoB, "add", "README.md")
+	mustGit(t, repoB, "commit", "-m", "init")
+
+	// Ignored directory inside node_modules should not be scanned
+	ignoredRepo := filepath.Join(workspace, "node_modules", "ignored-pkg")
+	if err := os.MkdirAll(ignoredRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, ignoredRepo, "init", "-b", "main")
+
+	repos, err := ScanDirForRepos(workspace, 2)
+	if err != nil {
+		t.Fatalf("ScanDirForRepos failed: %v", err)
+	}
+	if len(repos) != 2 {
+		t.Fatalf("expected 2 discovered repos, got %d: %+v", len(repos), repos)
+	}
+	if repos[0].Fingerprint != "github.com/krisdev/alphaapp" || repos[0].RepoName != "AlphaApp" {
+		t.Fatalf("unexpected first repo: %+v", repos[0])
+	}
+	if !strings.HasPrefix(repos[1].Fingerprint, "root:") || repos[1].RepoName != "beta-local" {
+		t.Fatalf("unexpected second repo: %+v", repos[1])
+	}
+
+	// Scanning directly inside a git repo returns that repo itself
+	single, err := ScanDirForRepos(repoA, 2)
+	if err != nil {
+		t.Fatalf("ScanDirForRepos(repoA) failed: %v", err)
+	}
+	if len(single) != 1 || single[0].Fingerprint != "github.com/krisdev/alphaapp" {
+		t.Fatalf("expected single repoA result, got %+v", single)
 	}
 }
 

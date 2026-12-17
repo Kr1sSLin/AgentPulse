@@ -51,6 +51,30 @@ pub struct DaemonRuntimeStatus {
     pub binary_path: String,
 }
 
+/// Local Git repository metadata matching shared/contracts.ts `LocalGitRepoInfo`
+/// and Go `gitmeta.GitInfo`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalGitRepoInfo {
+    #[serde(default)]
+    pub is_git_repo: bool,
+    #[serde(default)]
+    pub repo_root: String,
+    #[serde(default)]
+    pub remote_url: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub repo_name: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub head_commit: String,
+    #[serde(default)]
+    pub is_dirty: bool,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+}
+
 /// Local agent adapter config matching shared/contracts.ts `LocalAdapterConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalAdapterConfig {
@@ -855,6 +879,96 @@ impl SidecarManager {
         Ok(self.refresh_status(app))
     }
 
+    /// Inspect a single local directory using `agentpulse repo inspect --json <path>`.
+    pub fn inspect_git_repo(&self, path: &str) -> Result<LocalGitRepoInfo, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("directory path is required".to_string());
+        }
+        let binary_path = self.resolve_current_binary();
+        let mut cmd = Command::new(&binary_path);
+        cmd.arg("repo")
+            .arg("inspect")
+            .arg("--json")
+            .arg("--")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_background_command(&mut cmd);
+
+        let output = cmd.output().map_err(|e| {
+            format!(
+                "failed to run {} repo inspect: {e}",
+                binary_path.display()
+            )
+        })?;
+        if !output.status.success() {
+            let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr_str.is_empty() {
+                format!("agentpulse repo inspect exited with {}", output.status)
+            } else {
+                stderr_str
+            });
+        }
+        let stdout_str = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str::<LocalGitRepoInfo>(&stdout_str)
+            .map_err(|e| format!("failed to parse repo inspect JSON: {e}"))
+    }
+
+    /// Scan a local directory tree for Git repositories using `agentpulse repo scan --json`.
+    pub fn scan_git_repos(
+        &self,
+        root_path: &str,
+        max_depth: Option<u32>,
+    ) -> Result<Vec<LocalGitRepoInfo>, String> {
+        let trimmed = root_path.trim();
+        if trimmed.is_empty() {
+            return Err("root directory path is required".to_string());
+        }
+        let depth = max_depth.unwrap_or(2).clamp(1, 5);
+        let binary_path = self.resolve_current_binary();
+        let mut cmd = Command::new(&binary_path);
+        cmd.arg("repo")
+            .arg("scan")
+            .arg("--json")
+            .arg("--depth")
+            .arg(depth.to_string())
+            .arg("--")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_background_command(&mut cmd);
+
+        let output = cmd.output().map_err(|e| {
+            format!(
+                "failed to run {} repo scan: {e}",
+                binary_path.display()
+            )
+        })?;
+        if !output.status.success() {
+            let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr_str.is_empty() {
+                format!("agentpulse repo scan exited with {}", output.status)
+            } else {
+                stderr_str
+            });
+        }
+        let stdout_str = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str::<Vec<LocalGitRepoInfo>>(&stdout_str)
+            .map_err(|e| format!("failed to parse repo scan JSON: {e}"))
+    }
+
+    fn resolve_current_binary(&self) -> PathBuf {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.binary_path.is_file() {
+            guard.binary_path = resolve_sidecar_binary(guard.resource_dir.as_deref());
+            guard.status.binary_path = guard.binary_path.to_string_lossy().to_string();
+        }
+        guard.binary_path.clone()
+    }
+
     /// Query `agentpulse status --json --config <cfg>` and publish updated runtime status.
     pub fn refresh_status(&self, app: &AppHandle) -> DaemonRuntimeStatus {
         let (binary_path, config_path) = {
@@ -1140,6 +1254,139 @@ fn recompute_sync_state(guard: &mut SidecarInner) {
 fn emit_and_refresh_tray(app: &AppHandle, status: &DaemonRuntimeStatus) {
     let _ = app.emit(DAEMON_STATUS_EVENT, status);
     crate::tray::refresh_tray(app, status);
+}
+
+/// Open an OS-native folder selection dialog without extra native crate dependencies.
+/// Returns `Ok(None)` when the user cancels the dialog.
+pub fn pick_local_directory(title: Option<&str>) -> Result<Option<String>, String> {
+    let prompt = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("选择本地 Git 仓库目录");
+
+    #[cfg(target_os = "windows")]
+    {
+        let escaped_title = prompt.replace('\'', "''");
+        let ps_script = format!(
+            concat!(
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ",
+                "Add-Type -AssemblyName System.Windows.Forms; ",
+                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; ",
+                "$dlg.Description = '{title}'; ",
+                "$dlg.ShowNewFolderButton = $false; ",
+                "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ ",
+                "[Console]::Write($dlg.SelectedPath) }}"
+            ),
+            title = escaped_title
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-STA",
+            "-Command",
+            &ps_script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        configure_background_command(&mut cmd);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("failed to launch folder picker: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "folder picker failed".to_string()
+            } else {
+                err
+            });
+        }
+        let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(selected));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let escaped = prompt.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("POSIX path of (choose folder with prompt \"{escaped}\")");
+        let output = Command::new("osascript")
+            .args(["-e", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("failed to launch osascript folder picker: {e}"))?;
+        if !output.status.success() {
+            let stderr_str = String::from_utf8_lossy(&output.stderr);
+            if stderr_str.contains("-128") {
+                return Ok(None);
+            }
+            return Err(stderr_str.trim().to_string());
+        }
+        let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(selected));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(output) = Command::new("zenity")
+            .args(["--file-selection", "--directory", "--title", prompt])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            if output.status.success() {
+                let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return Ok(if selected.is_empty() {
+                    None
+                } else {
+                    Some(selected)
+                });
+            }
+            // Exit code 1 means user cancelled zenity dialog.
+            if output.status.code() == Some(1) {
+                return Ok(None);
+            }
+        }
+        if let Ok(output) = Command::new("kdialog")
+            .args(["--getexistingdirectory", ".", "--title", prompt])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
+            if output.status.success() {
+                let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                return Ok(if selected.is_empty() {
+                    None
+                } else {
+                    Some(selected)
+                });
+            }
+            if output.status.code() == Some(1) {
+                return Ok(None);
+            }
+        }
+        return Err(
+            "未检测到 zenity 或 kdialog 文件夹选择对话框，请在输入框中直接粘贴本地路径"
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = prompt;
+        Err("当前操作系统不支持原生文件夹选择器，请直接粘贴本地路径".to_string())
+    }
 }
 
 #[cfg(test)]

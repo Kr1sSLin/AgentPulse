@@ -3,7 +3,9 @@ import {
   type DaemonRuntimeStatus,
   type DesktopDaemonAction,
   type LocalDaemonConfig,
+  type LocalGitRepoInfo,
   type MCPSnippets,
+  type PickDirectoryResult,
 } from '@shared/contracts';
 
 export interface TauriInternalsLike {
@@ -129,5 +131,23 @@ export const desktopBridge = {
 
   async setAutostart(enabled: boolean): Promise<{ enabled: boolean }> {
     return invokeDesktop<{ enabled: boolean }>(TAURI_COMMANDS.SET_AUTOSTART, { enabled });
+  },
+
+  async pickDirectory(title?: string): Promise<PickDirectoryResult> {
+    return invokeDesktop<PickDirectoryResult>(
+      TAURI_COMMANDS.PICK_DIRECTORY,
+      title ? { title } : {},
+    );
+  },
+
+  async inspectGitRepo(path: string): Promise<LocalGitRepoInfo> {
+    return invokeDesktop<LocalGitRepoInfo>(TAURI_COMMANDS.INSPECT_GIT_REPO, { path });
+  },
+
+  async scanGitRepos(rootPath: string, maxDepth = 2): Promise<LocalGitRepoInfo[]> {
+    return invokeDesktop<LocalGitRepoInfo[]>(TAURI_COMMANDS.SCAN_GIT_REPOS, {
+      rootPath,
+      maxDepth,
+    });
   },
 };

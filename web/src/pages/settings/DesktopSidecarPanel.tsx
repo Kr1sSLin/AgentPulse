@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Cpu,
+  FolderPlus,
   Play,
   Power,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 import type { DesktopDaemonAction, LocalDaemonConfig } from '@shared/contracts';
 import { desktopBridge } from '@/lib/desktopBridge';
 import { formatRelativeTime } from '@/lib/format';
+import { normalizeWorkspacePathKey } from '@/lib/gitRepo';
 import { useApp } from '@/context/AppContext';
 
 interface DesktopSidecarPanelProps {
@@ -157,6 +159,23 @@ export const DesktopSidecarPanel: React.FC<DesktopSidecarPanelProps> = ({
         },
       };
     });
+  };
+
+  const handleAddWorkspaceFolder = async () => {
+    try {
+      const picked = await desktopBridge.pickDirectory('选择要监听的本地 Git 仓库或工作目录');
+      if (!picked.path) return;
+      const existing = linesToArray(workspacesText);
+      const existingKeys = new Set(existing.map(normalizeWorkspacePathKey));
+      if (existingKeys.has(normalizeWorkspacePathKey(picked.path))) {
+        pushToast('info', '该目录已在监听列表中', picked.path);
+        return;
+      }
+      setWorkspacesText([...existing, picked.path].join('\n'));
+      pushToast('success', '已添加监听目录', '请点击下方「保存本机配置」生效');
+    } catch (err) {
+      pushToast('error', '选择本地目录失败', (err as Error).message);
+    }
   };
 
   return (
@@ -342,9 +361,19 @@ export const DesktopSidecarPanel: React.FC<DesktopSidecarPanelProps> = ({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              本机监听工作目录（watch_workspaces，每行一个路径）
-            </label>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                本机监听工作目录（watch_workspaces，每行一个路径）
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleAddWorkspaceFolder()}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                选择文件夹添加
+              </button>
+            </div>
             <textarea
               rows={2}
               value={workspacesText}

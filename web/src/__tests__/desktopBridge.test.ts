@@ -3,9 +3,15 @@ import {
   TAURI_COMMANDS,
   type DaemonRuntimeStatus,
   type LocalDaemonConfig,
+  type LocalGitRepoInfo,
   type MCPSnippets,
 } from '@shared/contracts';
 import { desktopBridge, DesktopUnavailableError } from '@/lib/desktopBridge';
+import {
+  normalizeWorkspacePathKey,
+  parseGitConfigText,
+  parseGitRepoInput,
+} from '@/lib/gitRepo';
 
 describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
   afterEach(() => {
@@ -23,6 +29,13 @@ describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
       DesktopUnavailableError,
     );
     await expect(desktopBridge.setAutostart(true)).rejects.toBeInstanceOf(DesktopUnavailableError);
+    await expect(desktopBridge.pickDirectory()).rejects.toBeInstanceOf(DesktopUnavailableError);
+    await expect(desktopBridge.inspectGitRepo('/tmp/repo')).rejects.toBeInstanceOf(
+      DesktopUnavailableError,
+    );
+    await expect(desktopBridge.scanGitRepos('/tmp')).rejects.toBeInstanceOf(
+      DesktopUnavailableError,
+    );
 
     const snippets = await desktopBridge.getMCPSnippets(
       '/opt/agentpulse/bin/agentpulse',
@@ -34,7 +47,7 @@ describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
     expect(snippets.codex_toml).toContain('[mcp_servers.agentpulse]');
   });
 
-  it('invokes all 6 frozen TAURI_COMMANDS when window.__TAURI_INTERNALS__ is present', async () => {
+  it('invokes all 9 frozen TAURI_COMMANDS when window.__TAURI_INTERNALS__ is present', async () => {
     const mockStatus: DaemonRuntimeStatus = {
       running: true,
       watcher_enabled: true,
@@ -79,6 +92,18 @@ describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
       codex_toml: '[mcp_servers.agentpulse]',
     };
 
+    const mockGitInfo: LocalGitRepoInfo = {
+      is_git_repo: true,
+      repo_root: 'C:\\Projects\\AgentPulse',
+      remote_url: 'git@github.com:KrisDev/AgentPulse.git',
+      fingerprint: 'github.com/krisdev/agentpulse',
+      repo_name: 'AgentPulse',
+      branch: 'main',
+      head_commit: 'abc1234',
+      is_dirty: false,
+      touched_files: [],
+    };
+
     const invokeMock = vi.fn(async (cmd: string) => {
       switch (cmd) {
         case TAURI_COMMANDS.GET_DAEMON_STATUS:
@@ -93,6 +118,12 @@ describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
           return mockSnippets;
         case TAURI_COMMANDS.SET_AUTOSTART:
           return { enabled: false };
+        case TAURI_COMMANDS.PICK_DIRECTORY:
+          return { path: 'C:\\Projects\\AgentPulse' };
+        case TAURI_COMMANDS.INSPECT_GIT_REPO:
+          return mockGitInfo;
+        case TAURI_COMMANDS.SCAN_GIT_REPOS:
+          return [mockGitInfo];
         default:
           throw new Error(`Unexpected command: ${cmd}`);
       }
@@ -129,5 +160,79 @@ describe('desktopBridge dual-mode behavior (Browser vs Tauri v2)', () => {
     const autostart = await desktopBridge.setAutostart(false);
     expect(autostart).toEqual({ enabled: false });
     expect(invokeMock).toHaveBeenCalledWith(TAURI_COMMANDS.SET_AUTOSTART, { enabled: false });
+
+    const picked = await desktopBridge.pickDirectory('选择目录');
+    expect(picked.path).toBe('C:\\Projects\\AgentPulse');
+    expect(invokeMock).toHaveBeenCalledWith(TAURI_COMMANDS.PICK_DIRECTORY, { title: '选择目录' });
+
+    const inspected = await desktopBridge.inspectGitRepo('C:\\Projects\\AgentPulse');
+    expect(inspected.fingerprint).toBe('github.com/krisdev/agentpulse');
+    expect(invokeMock).toHaveBeenCalledWith(TAURI_COMMANDS.INSPECT_GIT_REPO, {
+      path: 'C:\\Projects\\AgentPulse',
+    });
+
+    const scanned = await desktopBridge.scanGitRepos('C:\\Projects', 2);
+    expect(scanned).toHaveLength(1);
+    expect(invokeMock).toHaveBeenCalledWith(TAURI_COMMANDS.SCAN_GIT_REPOS, {
+      rootPath: 'C:\\Projects',
+      maxDepth: 2,
+    });
+  });
+});
+
+describe('gitRepo URL and .git/config auto-recognition', () => {
+  it('normalizes HTTPS, SSH, web browser URLs, git clone commands, and root hashes', () => {
+    expect(parseGitRepoInput('git@github.com:KrisDev/AgentPulse.git')).toMatchObject({
+      fingerprint: 'github.com/krisdev/agentpulse',
+      repoName: 'AgentPulse',
+      normalizedFromUrl: true,
+    });
+    expect(
+      parseGitRepoInput('https://github.com/KrisDev/AgentPulse/tree/main?tab=readme#top'),
+    ).toMatchObject({
+      fingerprint: 'github.com/krisdev/agentpulse',
+      repoName: 'AgentPulse',
+      normalizedFromUrl: true,
+    });
+    expect(
+      parseGitRepoInput('https://gitlab.com/Org/SubGroup/CoreApp/-/merge_requests/9'),
+    ).toMatchObject({
+      fingerprint: 'gitlab.com/org/subgroup/coreapp',
+      repoName: 'CoreApp',
+    });
+    expect(
+      parseGitRepoInput('git clone --depth 1 -b dev ssh://git@gitlab.local:2222/Team/Tool.git dir'),
+    ).toMatchObject({
+      fingerprint: 'gitlab.local/team/tool',
+      repoName: 'Tool',
+    });
+    expect(parseGitRepoInput('root:ABCDEF123456')).toMatchObject({
+      fingerprint: 'root:abcdef123456',
+      isRootHash: true,
+    });
+  });
+
+  it('extracts preferred origin remote from local .git/config text', () => {
+    const sampleConfig = `
+[core]
+\trepositoryformatversion = 0
+[remote "upstream"]
+\turl = https://github.com/Upstream/Demo.git
+[remote "origin"]
+\turl = git@github.com:KrisDev/AgentPulse.git # primary
+\tfetch = +refs/heads/*:refs/remotes/origin/*
+`;
+    const result = parseGitConfigText(sampleConfig);
+    expect(result).not.toBeNull();
+    expect(result?.remoteName).toBe('origin');
+    expect(result?.parsed.fingerprint).toBe('github.com/krisdev/agentpulse');
+    expect(result?.parsed.repoName).toBe('AgentPulse');
+  });
+
+  it('normalizes workspace path keys across slashes and Windows drive casing', () => {
+    expect(normalizeWorkspacePathKey('E:\\Projects\\AgentPulse\\')).toBe(
+      normalizeWorkspacePathKey('e:/projects/agentpulse'),
+    );
+    expect(normalizeWorkspacePathKey('/home/dev/repo/')).toBe('/home/dev/repo');
   });
 });

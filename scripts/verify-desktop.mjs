@@ -282,7 +282,7 @@ check('Parse TAURI_COMMANDS from shared/contracts.ts', () => {
   for (const match of m[1].matchAll(/:\s*['"]([a-z0-9_]+)['"]/g)) {
     frozenCommands.push(match[1]);
   }
-  assert(frozenCommands.length === 6, `Expected 6 frozen TAURI_COMMANDS, found ${frozenCommands.length}`);
+  assert(frozenCommands.length === 9, `Expected 9 frozen TAURI_COMMANDS, found ${frozenCommands.length}`);
 });
 
 check('Rust commands.rs #[tauri::command] functions match TAURI_COMMANDS 100%', () => {
@@ -297,7 +297,7 @@ check('Rust commands.rs #[tauri::command] functions match TAURI_COMMANDS 100%', 
   assert(extra.length === 0, `Unexpected #[tauri::command] in commands.rs: ${extra.join(', ')}`);
 });
 
-check('Rust lib.rs tauri::generate_handler![...] registers all 6 TAURI_COMMANDS', () => {
+check('Rust lib.rs tauri::generate_handler![...] registers all 9 TAURI_COMMANDS', () => {
   const handlerMatch = libRs.match(/tauri::generate_handler!\s*\[([\s\S]*?)\]/);
   assert(handlerMatch, 'Could not locate tauri::generate_handler![...] in lib.rs');
   const registered = handlerMatch[1]
@@ -311,7 +311,7 @@ check('Rust lib.rs tauri::generate_handler![...] registers all 6 TAURI_COMMANDS'
   assert(extra.length === 0, `Unexpected commands in generate_handler!: ${extra.join(', ')}`);
 });
 
-check('Rust DTO structs match frozen TypeScript interfaces (DaemonRuntimeStatus, LocalDaemonConfig, MCPSnippets)', () => {
+check('Rust DTO structs match frozen TypeScript interfaces (DaemonRuntimeStatus, LocalDaemonConfig, LocalGitRepoInfo, MCPSnippets)', () => {
   const checkStruct = (ifaceName, rustSrc, structName) => {
     const tsFields = parseInterfaceFields(contractsSrc, ifaceName);
     const body = parseRustStructBody(rustSrc, structName);
@@ -322,6 +322,7 @@ check('Rust DTO structs match frozen TypeScript interfaces (DaemonRuntimeStatus,
   };
   checkStruct('DaemonRuntimeStatus', sidecarRs, 'DaemonRuntimeStatus');
   checkStruct('LocalDaemonConfig', sidecarRs, 'LocalDaemonConfig');
+  checkStruct('LocalGitRepoInfo', sidecarRs, 'LocalGitRepoInfo');
   checkStruct('MCPSnippets', mcpSnippetsRs, 'MCPSnippets');
 });
 
@@ -495,6 +496,17 @@ if (hostSidecar) {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  check(`Host CLI contract check: ${path.basename(hostSidecar)} repo inspect --json`, () => {
+    const out = execFileSync(hostSidecar, ['repo', 'inspect', '--json', ROOT], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    const parsed = JSON.parse(out);
+    assert(parsed.is_git_repo === true, 'repo inspect --json should detect repository root as a git repo');
+    assert(typeof parsed.fingerprint === 'string' && parsed.fingerprint.length > 0, 'repo inspect --json missing non-empty fingerprint');
+    assert(typeof parsed.repo_name === 'string' && parsed.repo_name.length > 0, 'repo inspect --json missing repo_name');
   });
 }
 

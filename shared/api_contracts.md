@@ -152,6 +152,9 @@
 | `desktop_control_daemon` | `{ action: "start" \| "stop" \| "restart" \| "sync_now" }` | `DaemonRuntimeStatus` | 控制本地 Go Daemon Sidecar 或立即触发一次 `agentpulse sync --force` |
 | `desktop_get_mcp_snippets` | `{}` | `MCPSnippets` | 基于当前解析出的 Sidecar 绝对路径与配置路径，生成 Antigravity / Claude Code / Codex CLI 一键复制配置 |
 | `desktop_set_autostart` | `{ enabled: boolean }` | `{ enabled: boolean }` | 切换 Windows 注册表 `HKCU\...\Run` 或 Linux `~/.config/autostart/agentpulse.desktop` 开机自启 |
+| `desktop_pick_directory` | `{ title?: string }` | `PickDirectoryResult` | 打开 OS 原生文件夹选择器并返回选中目录的本地绝对路径（取消时 `path: null`） |
+| `desktop_inspect_git_repo` | `{ path: string }` | `LocalGitRepoInfo` | 调用本地 Go Sidecar 检测指定目录的 Git 仓库信息、Remote URL 与规范化指纹（无 remote 时自动回退 `root:<sha>`） |
+| `desktop_scan_git_repos` | `{ rootPath: string, maxDepth?: number }` | `LocalGitRepoInfo[]` | 扫描指定代码根目录下的本地 Git 仓库并批量返回自动识别出的规范化指纹与分支信息 |
 
 ---
 

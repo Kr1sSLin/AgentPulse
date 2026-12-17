@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -29,51 +30,172 @@ type GitInfo struct {
 
 var scpStyleRe = regexp.MustCompile(`^(?:([^@/\s]+)@)?([A-Za-z0-9._-]+):([^/\s].*)$`)
 
-// CanonicalizeRemoteURL normalizes SSH, HTTPS, HTTP, and git:// remote URLs
-// into canonical lowercase "host/owner/repo" format for cross-OS project matching.
+var skippedScanDirs = map[string]struct{}{
+	".git":         {},
+	"node_modules": {},
+	"target":       {},
+	"dist":         {},
+	"build":        {},
+	"vendor":       {},
+	".venv":        {},
+	"venv":         {},
+	"__pycache__":  {},
+	".idea":        {},
+	".vscode":      {},
+	".next":        {},
+	".nuxt":        {},
+	"bin":          {},
+	"obj":          {},
+}
+
+// CanonicalizeRemoteURL normalizes SSH, HTTPS, HTTP, git:// remote URLs,
+// browser repository URLs, or pasted `git clone` commands into canonical
+// lowercase "host/owner/repo" format for cross-OS project matching.
 func CanonicalizeRemoteURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	host, repoPath, preserved := parseRemoteHostAndPath(raw)
+	if preserved != "" {
+		return preserved
+	}
+	host = strings.ToLower(host)
+	repoPath = strings.ToLower(repoPath)
+	if host == "" {
+		return repoPath
+	}
+	if repoPath == "" {
+		return host
+	}
+	return host + "/" + repoPath
+}
+
+// ExtractRepoName returns the display-cased repository name from a remote URL when available.
+func ExtractRepoName(raw string) string {
+	_, repoPath, preserved := parseRemoteHostAndPath(raw)
+	if preserved != "" || repoPath == "" {
 		return ""
 	}
+	parts := strings.Split(repoPath, "/")
+	if len(parts) == 0 {
+		return ""
+	}
+	return parts[len(parts)-1]
+}
 
-	var host, p string
+func parseRemoteHostAndPath(raw string) (host, repoPath, preserved string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", ""
+	}
+	s = extractGitCloneTarget(s)
+	s = strings.Trim(strings.TrimSpace(s), `"'`)
+	if s == "" {
+		return "", "", ""
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "root:") || strings.HasPrefix(lower, "commit:") || strings.HasPrefix(lower, "sha1:") || strings.HasPrefix(lower, "sha256:") {
+		return "", "", lower
+	}
 
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+
+	var p string
 	if strings.Contains(s, "://") {
 		u, err := url.Parse(s)
 		if err != nil {
-			return normalizeFallbackPath(s)
+			return "", normalizeFallbackPath(s), ""
 		}
 		host = u.Hostname()
 		p = u.Path
 	} else if m := scpStyleRe.FindStringSubmatch(s); m != nil {
 		// Distinguish Windows drive letter (e.g. C:\foo) from SCP host:path.
 		if len(m[2]) == 1 && (strings.HasPrefix(m[3], `\`) || strings.HasPrefix(m[3], `/`)) {
-			return normalizeFallbackPath(s)
+			return "", normalizeFallbackPath(s), ""
 		}
 		host = m[2]
 		p = m[3]
 	} else {
-		return normalizeFallbackPath(s)
+		cleaned := strings.ReplaceAll(strings.TrimSpace(s), `\`, "/")
+		cleaned = strings.Trim(cleaned, "/")
+		if slashIdx := strings.Index(cleaned, "/"); slashIdx > 0 {
+			host = cleaned[:slashIdx]
+			p = cleaned[slashIdx+1:]
+		} else {
+			return "", normalizeFallbackPath(s), ""
+		}
 	}
 
-	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimSpace(host)
 	p = strings.ReplaceAll(p, `\`, "/")
 	p = strings.TrimSpace(p)
 	p = strings.Trim(p, "/")
+	p = stripGitForgeWebSubpath(p)
 	if strings.HasSuffix(strings.ToLower(p), ".git") {
 		p = p[:len(p)-4]
 	}
 	p = strings.Trim(p, "/")
-	p = strings.ToLower(p)
+	return host, p, ""
+}
 
-	if host == "" {
-		return p
+func extractGitCloneTarget(s string) string {
+	fields := strings.Fields(s)
+	if len(fields) < 3 || !strings.EqualFold(fields[0], "git") || !strings.EqualFold(fields[1], "clone") {
+		return s
 	}
-	if p == "" {
-		return host
+	flagsWithValue := map[string]struct{}{
+		"-b": {}, "--branch": {},
+		"--depth": {}, "--shallow-since": {}, "--shallow-exclude": {},
+		"--reference": {}, "--reference-if-able": {},
+		"-o": {}, "--origin": {},
+		"-u": {}, "--upload-pack": {},
+		"-c": {}, "--config": {},
+		"--separate-git-dir": {}, "--filter": {}, "--template": {},
+		"-j": {}, "--jobs": {},
 	}
-	return host + "/" + p
+	for i := 2; i < len(fields); i++ {
+		tok := fields[i]
+		if tok == "--" {
+			if i+1 < len(fields) {
+				return fields[i+1]
+			}
+			break
+		}
+		if strings.HasPrefix(tok, "-") {
+			if !strings.Contains(tok, "=") {
+				if _, needsVal := flagsWithValue[tok]; needsVal {
+					i++
+				}
+			}
+			continue
+		}
+		return tok
+	}
+	return s
+}
+
+func stripGitForgeWebSubpath(repoPath string) string {
+	rawParts := strings.Split(strings.Trim(repoPath, "/"), "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, p := range rawParts {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) < 3 {
+		return strings.Join(parts, "/")
+	}
+	for i := 2; i < len(parts); i++ {
+		if parts[i] == "-" {
+			return strings.Join(parts[:i], "/")
+		}
+	}
+	switch strings.ToLower(parts[2]) {
+	case "tree", "blob", "commits", "commit", "pull", "pulls", "issues",
+		"releases", "actions", "wiki", "compare", "blame", "raw", "src",
+		"merge_requests", "pipelines":
+		return strings.Join(parts[:2], "/")
+	}
+	return strings.Join(parts, "/")
 }
 
 func normalizeFallbackPath(s string) string {
@@ -82,7 +204,7 @@ func normalizeFallbackPath(s string) string {
 	if strings.HasSuffix(strings.ToLower(s), ".git") {
 		s = s[:len(s)-4]
 	}
-	return strings.ToLower(strings.Trim(s, "/"))
+	return strings.Trim(s, "/")
 }
 
 // InspectDir performs read-only git metadata inspection on dir.
@@ -127,7 +249,9 @@ func InspectDir(dir string) (*GitInfo, error) {
 	if remoteURL != "" {
 		info.RemoteURL = remoteURL
 		info.Fingerprint = CanonicalizeRemoteURL(remoteURL)
-		if parts := strings.Split(info.Fingerprint, "/"); len(parts) > 0 && parts[len(parts)-1] != "" {
+		if name := ExtractRepoName(remoteURL); name != "" {
+			info.RepoName = name
+		} else if parts := strings.Split(info.Fingerprint, "/"); len(parts) > 0 && parts[len(parts)-1] != "" {
 			info.RepoName = parts[len(parts)-1]
 		}
 	}
@@ -157,6 +281,99 @@ func InspectDir(dir string) (*GitInfo, error) {
 	}
 
 	return info, nil
+}
+
+// ScanDirForRepos discovers Git repositories at or beneath rootDir up to maxDepth directory levels.
+// If rootDir itself is inside a Git repository, it returns that repository directly.
+// Otherwise it searches subdirectories without descending inside already-found repositories.
+func ScanDirForRepos(rootDir string, maxDepth int) ([]GitInfo, error) {
+	rootDir = strings.TrimSpace(rootDir)
+	if rootDir == "" {
+		return []GitInfo{}, nil
+	}
+	cleanRoot := filepath.Clean(rootDir)
+	st, err := os.Stat(cleanRoot)
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		cleanRoot = filepath.Dir(cleanRoot)
+	}
+	if maxDepth <= 0 {
+		maxDepth = 2
+	}
+	if maxDepth > 5 {
+		maxDepth = 5
+	}
+
+	// If the chosen directory itself is already inside a Git repository, inspect and return it.
+	if selfInfo, _ := InspectDir(cleanRoot); selfInfo != nil && selfInfo.IsGitRepo {
+		return []GitInfo{*selfInfo}, nil
+	}
+
+	const maxDiscoveredRepos = 200
+	results := make([]GitInfo, 0)
+	seenRoots := make(map[string]struct{})
+
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if depth > maxDepth || len(results) >= maxDiscoveredRepos {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if len(results) >= maxDiscoveredRepos {
+				return
+			}
+			if !entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if _, skip := skippedScanDirs[strings.ToLower(name)]; skip {
+				continue
+			}
+			// Skip hidden directories except at depth 0 if user explicitly points at one.
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+
+			child := filepath.Join(dir, name)
+			if hasGitMarker(child) {
+				info, _ := InspectDir(child)
+				if info != nil && info.IsGitRepo {
+					key := strings.ToLower(filepath.ToSlash(filepath.Clean(info.RepoRoot)))
+					if _, dup := seenRoots[key]; !dup {
+						seenRoots[key] = struct{}{}
+						results = append(results, *info)
+					}
+					continue
+				}
+			}
+			if depth < maxDepth {
+				walk(child, depth+1)
+			}
+		}
+	}
+
+	walk(cleanRoot, 1)
+
+	sort.Slice(results, func(i, j int) bool {
+		li := strings.ToLower(results[i].RepoName)
+		lj := strings.ToLower(results[j].RepoName)
+		if li != lj {
+			return li < lj
+		}
+		return results[i].RepoRoot < results[j].RepoRoot
+	})
+	return results, nil
+}
+
+func hasGitMarker(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 func parsePorcelainFiles(raw string) []string {
