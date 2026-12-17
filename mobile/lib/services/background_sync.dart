@@ -163,7 +163,6 @@ class BackgroundSyncService {
     if (_initialized) return;
     await Workmanager().initialize(
       callbackDispatcher,
-      isInDebugMode: false,
     );
     _initialized = true;
   }
@@ -177,7 +176,7 @@ class BackgroundSyncService {
       kBackgroundNotificationTaskUniqueName,
       kBackgroundNotificationTaskName,
       frequency: Duration(minutes: safeMinutes),
-      existingWorkPolicy: ExistingWorkPolicy.keep,
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       constraints: Constraints(
         networkType: NetworkType.connected,
       ),

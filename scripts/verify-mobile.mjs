@@ -397,10 +397,7 @@ const requiredFiles = [
   'mobile/pubspec.yaml',
   'mobile/analysis_options.yaml',
   'mobile/README.md',
-  'mobile/android/settings.gradle',
-  'mobile/android/build.gradle',
   'mobile/android/gradle.properties',
-  'mobile/android/app/build.gradle',
   'mobile/android/app/src/main/AndroidManifest.xml',
   'mobile/android/app/src/main/kotlin/com/agentpulse/mobile/MainActivity.kt',
   'mobile/lib/main.dart',
@@ -434,8 +431,24 @@ for (const rel of requiredFiles) {
     missingFiles++;
   }
 }
+const gradleFilePairs = [
+  ['mobile/android/settings.gradle.kts', 'mobile/android/settings.gradle'],
+  ['mobile/android/build.gradle.kts', 'mobile/android/build.gradle'],
+  ['mobile/android/app/build.gradle.kts', 'mobile/android/app/build.gradle'],
+];
+for (const [ktsRel, groovyRel] of gradleFilePairs) {
+  const ktsAbs = path.join(ROOT, ktsRel);
+  const groovyAbs = path.join(ROOT, groovyRel);
+  const exists =
+    (fs.existsSync(ktsAbs) && fs.statSync(ktsAbs).size > 0) ||
+    (fs.existsSync(groovyAbs) && fs.statSync(groovyAbs).size > 0);
+  if (!exists) {
+    fail('structure', `Missing or empty required Gradle file: ${ktsRel} (or ${groovyRel})`);
+    missingFiles++;
+  }
+}
 if (missingFiles === 0) {
-  pass('structure', `All ${requiredFiles.length} required Flutter & Android project files exist and are non-empty`);
+  pass('structure', `All ${requiredFiles.length + gradleFilePairs.length} required Flutter & Android project files exist and are non-empty`);
 }
 
 const pubspecText = readUtf8(path.join(MOBILE_DIR, 'pubspec.yaml'));
@@ -468,6 +481,8 @@ assertCondition(
 
 const manifestText = readUtf8(path.join(MOBILE_DIR, 'android/app/src/main/AndroidManifest.xml'));
 const requiredManifestTokens = [
+  'android.intent.action.MAIN',
+  'android.intent.category.LAUNCHER',
   'android.permission.INTERNET',
   'android.permission.POST_NOTIFICATIONS',
   'android.permission.RECEIVE_BOOT_COMPLETED',
@@ -491,8 +506,14 @@ assertCondition(
   'AndroidManifest.xml has zero Google Play Services / Firebase / FCM references',
 );
 
-const rootGradle = readUtf8(path.join(MOBILE_DIR, 'android/build.gradle'));
-const appGradle = readUtf8(path.join(MOBILE_DIR, 'android/app/build.gradle'));
+const rootGradlePath = fs.existsSync(path.join(MOBILE_DIR, 'android/build.gradle.kts'))
+  ? path.join(MOBILE_DIR, 'android/build.gradle.kts')
+  : path.join(MOBILE_DIR, 'android/build.gradle');
+const appGradlePath = fs.existsSync(path.join(MOBILE_DIR, 'android/app/build.gradle.kts'))
+  ? path.join(MOBILE_DIR, 'android/app/build.gradle.kts')
+  : path.join(MOBILE_DIR, 'android/app/build.gradle');
+const rootGradle = readUtf8(rootGradlePath);
+const appGradle = readUtf8(appGradlePath);
 assertCondition(
   !/google-services|firebase/i.test(rootGradle + '\n' + appGradle),
   'no-fcm',

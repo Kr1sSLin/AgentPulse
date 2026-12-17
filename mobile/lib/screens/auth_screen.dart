@@ -34,7 +34,7 @@ class _AuthScreenState extends State<AuthScreen> {
     _serverController = TextEditingController(
       text: widget.controller.serverUrl.isNotEmpty
           ? widget.controller.serverUrl
-          : 'https://pulse.example.com',
+          : 'https://takishiinabot.top/agentpulse',
     );
   }
 

@@ -181,7 +181,7 @@ fn default_true() -> bool {
 }
 
 fn default_server_url() -> String {
-    "http://localhost:8080".to_string()
+    "https://takishiinabot.top/agentpulse".to_string()
 }
 
 fn default_poll_interval() -> u64 {

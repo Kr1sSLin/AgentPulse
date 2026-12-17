@@ -29,11 +29,15 @@ web/dist/
 server/internal/webdist/dist/*
 !server/internal/webdist/dist/index.html
 desktop/src-tauri/target/
+desktop/src-tauri/gen/
 desktop/src-tauri/binaries/agentpulse-*
 
 # Flutter / Mobile
 mobile/build/
 mobile/.dart_tool/
 mobile/.flutter-plugins*
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/src/main/java/io/flutter/plugins/
 *.apk
 *.aab
