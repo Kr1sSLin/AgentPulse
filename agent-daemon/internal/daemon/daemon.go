@@ -205,13 +205,14 @@ func (d *Daemon) RunOnce(ctx context.Context) (*CycleReport, error) {
 				}
 			}
 
-			if _, err := d.store.EnqueueWithCursor(
+			if _, err := d.store.EnqueueWithCursorAt(
 				payload.EventID,
 				outbox.KindSessionDelta,
 				payload,
 				delta.FilePath,
 				delta.NewOffset,
 				delta.NewLastSeq,
+				now,
 			); err != nil {
 				d.logger.Printf("[daemon] enqueue session delta failed: %v", err)
 				continue

@@ -1,0 +1,27 @@
+name: agentpulse_mobile
+description: AgentPulse Android companion app — multi-device dev progress timeline, anti-mistouch task tracking, conversation archive, 3-second quick capture, offline cache, and FCM-free WorkManager notifications.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  shared_preferences: ^2.3.2
+  workmanager: ^0.5.2
+  flutter_local_notifications: ^17.2.2
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true

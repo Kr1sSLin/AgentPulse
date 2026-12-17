@@ -1,0 +1,14 @@
+{
+  "name": "agentpulse-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AgentPulse cross-platform desktop client (Tauri v2 + Go Sidecar + System Tray)",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.2.0"
+  }
+}

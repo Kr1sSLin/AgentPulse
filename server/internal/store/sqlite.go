@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agentpulse/server/internal/model"
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite"
 )
@@ -40,11 +41,65 @@ func (e *ConflictError) Unwrap() error {
 
 // Store owns the SQLite database connection and data directory (blobs, backups).
 type Store struct {
-	db      *sql.DB
-	dataDir string
-	dbPath  string
-	ulidMu  sync.Mutex
-	entropy *ulid.MonotonicEntropy
+	db                *sql.DB
+	dataDir           string
+	dbPath            string
+	ulidMu            sync.Mutex
+	entropy           *ulid.MonotonicEntropy
+	hookMu            sync.RWMutex
+	notificationHook  func(model.NotificationEvent)
+	sessionIngestHook func(sessionID string)
+	kbSearchHook      func(ctx context.Context, query, projectID string, limit int) ([]model.KBSearchHit, error)
+}
+
+func (s *Store) SetNotificationHook(fn func(model.NotificationEvent)) {
+	s.hookMu.Lock()
+	s.notificationHook = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Store) fireNotificationHook(ev model.NotificationEvent) {
+	s.hookMu.RLock()
+	fn := s.notificationHook
+	s.hookMu.RUnlock()
+	if fn != nil {
+		fn(ev)
+	}
+}
+
+func (s *Store) SetSessionIngestHook(fn func(sessionID string)) {
+	s.hookMu.Lock()
+	s.sessionIngestHook = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Store) fireSessionIngestHook(sessionID string) {
+	s.hookMu.RLock()
+	fn := s.sessionIngestHook
+	s.hookMu.RUnlock()
+	if fn != nil && sessionID != "" {
+		fn(sessionID)
+	}
+}
+
+func (s *Store) SetKBSearchHook(fn func(ctx context.Context, query, projectID string, limit int) ([]model.KBSearchHit, error)) {
+	s.hookMu.Lock()
+	s.kbSearchHook = fn
+	s.hookMu.Unlock()
+}
+
+func (s *Store) runKBSearchHook(ctx context.Context, query, projectID string, limit int) []model.KBSearchHit {
+	s.hookMu.RLock()
+	fn := s.kbSearchHook
+	s.hookMu.RUnlock()
+	if fn == nil {
+		return []model.KBSearchHit{}
+	}
+	hits, err := fn(ctx, query, projectID, limit)
+	if err != nil || hits == nil {
+		return []model.KBSearchHit{}
+	}
+	return hits
 }
 
 // Open initializes the data directory, opens SQLite in WAL mode, and runs versioned migrations.
@@ -56,7 +111,7 @@ func Open(dataDir string) (*Store, error) {
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
-	for _, sub := range []string{"blobs/sessions", "backups"} {
+	for _, sub := range []string{"blobs/sessions", "blobs/kb", "backups"} {
 		if err := os.MkdirAll(filepath.Join(absDir, sub), 0o755); err != nil {
 			return nil, fmt.Errorf("create subdir %s: %w", sub, err)
 		}
@@ -138,6 +193,10 @@ func (s *Store) NewULID() string {
 // NowUTC returns current UTC timestamp in RFC3339 format.
 func NowUTC() string {
 	return time.Now().UTC().Format(time.RFC3339)
+}
+
+func timeNowUTCAddDays(days int) string {
+	return time.Now().UTC().AddDate(0, 0, days).Format(time.RFC3339)
 }
 
 // NormalizeTimestamp validates an RFC3339 string and normalizes it to UTC, or returns fallback.
@@ -400,6 +459,141 @@ CREATE INDEX IF NOT EXISTS idx_notification_events_created_at ON notification_ev
 CREATE INDEX IF NOT EXISTS idx_notification_events_is_read ON notification_events(is_read, id);
 `,
 	},
+	{
+		version: 2,
+		name:    "phase3_and_5_kb_llm_webhooks",
+		sql: `
+CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api_key_enc TEXT NOT NULL DEFAULT '',
+    api_key_masked TEXT NOT NULL DEFAULT '',
+    default_model TEXT NOT NULL DEFAULT '',
+    custom_headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_model_slots (
+    slot TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL REFERENCES llm_providers(id) ON DELETE CASCADE,
+    model_id TEXT NOT NULL,
+    dimensions INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS llm_usage_logs (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT REFERENCES llm_providers(id) ON DELETE SET NULL,
+    provider_name TEXT NOT NULL DEFAULT '',
+    slot TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL,
+    operation TEXT NOT NULL DEFAULT 'chat',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ok',
+    error_msg TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_logs_created_at ON llm_usage_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_logs_model ON llm_usage_logs(provider_id, model_id);
+
+CREATE TABLE IF NOT EXISTS kb_documents (
+    id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    source_type TEXT NOT NULL,
+    source_ref TEXT NOT NULL DEFAULT '',
+    content_md TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    raw_blob_path TEXT NOT NULL DEFAULT '',
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_documents_project_id ON kb_documents(project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_documents_source_type ON kb_documents(source_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_documents_updated_at ON kb_documents(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS kb_chunks (
+    id TEXT PRIMARY KEY,
+    owner_type TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    chunk_index INTEGER NOT NULL,
+    heading_path TEXT NOT NULL DEFAULT '',
+    content_text TEXT NOT NULL,
+    tokens_segmented TEXT NOT NULL DEFAULT '',
+    embedding BLOB,
+    embedding_model TEXT NOT NULL DEFAULT '',
+    source_meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    UNIQUE(owner_type, owner_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_owner ON kb_chunks(owner_type, owner_id, chunk_index ASC);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_project ON kb_chunks(project_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
+    chunk_id UNINDEXED,
+    owner_type UNINDEXED,
+    owner_id UNINDEXED,
+    tokens_segmented,
+    tokenize = 'unicode61 remove_diacritics 0'
+);
+
+CREATE TABLE IF NOT EXISTS kb_qa_threads (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+    scope TEXT NOT NULL DEFAULT 'all',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_qa_threads_updated_at ON kb_qa_threads(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS kb_qa_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES kb_qa_threads(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content_md TEXT NOT NULL,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    model_id TEXT NOT NULL DEFAULT '',
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kb_qa_messages_thread_id ON kb_qa_messages(thread_id, created_at ASC, id ASC);
+
+CREATE TABLE IF NOT EXISTS webhooks (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target_url TEXT NOT NULL,
+    secret_enc TEXT NOT NULL DEFAULT '',
+    secret_masked TEXT NOT NULL DEFAULT '',
+    extra_config_json TEXT NOT NULL DEFAULT '{}',
+    events_json TEXT NOT NULL DEFAULT '[]',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_triggered_at TEXT,
+    last_status_code INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`,
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -460,4 +654,92 @@ func isUniqueConstraintErr(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "constraint failed")
+}
+
+// GetSetting reads a raw string value from system_settings, returning def if absent.
+func (s *Store) GetSetting(ctx context.Context, key, def string) string {
+	var val string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM system_settings WHERE key = ?`, key).Scan(&val)
+	if err != nil {
+		return def
+	}
+	return val
+}
+
+// SetSetting upserts a key-value pair into system_settings.
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO system_settings(key, value, updated_at) VALUES(?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, NowUTC(),
+	)
+	return err
+}
+
+// GetSystemSettings returns strongly-typed system retention & LLM fallback settings with defaults.
+func (s *Store) GetSystemSettings(ctx context.Context) model.SystemSettings {
+	cfg := model.SystemSettings{
+		RawBlobRetentionDays:        90,
+		RawBlobMaxMB:                4096,
+		FallbackSummaryEnabled:      false,
+		FallbackSilenceThresholdSec: 1800,
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM system_settings`)
+	if err != nil {
+		return cfg
+	}
+	kv := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr == nil {
+			kv[k] = v
+		}
+	}
+	_ = rows.Close()
+
+	if v, ok := kv["raw_blob_retention_days"]; ok {
+		fmt.Sscanf(v, "%d", &cfg.RawBlobRetentionDays)
+	}
+	if v, ok := kv["raw_blob_max_mb"]; ok {
+		fmt.Sscanf(v, "%d", &cfg.RawBlobMaxMB)
+	}
+	if v, ok := kv["fallback_summary_enabled"]; ok {
+		cfg.FallbackSummaryEnabled = strings.EqualFold(v, "true") || v == "1"
+	}
+	if v, ok := kv["fallback_silence_threshold_sec"]; ok {
+		fmt.Sscanf(v, "%d", &cfg.FallbackSilenceThresholdSec)
+	}
+	if cfg.FallbackSilenceThresholdSec <= 0 {
+		cfg.FallbackSilenceThresholdSec = 1800
+	}
+	return cfg
+}
+
+// UpdateSystemSettings persists updated system settings atomically.
+func (s *Store) UpdateSystemSettings(ctx context.Context, in model.SystemSettings) (model.SystemSettings, error) {
+	if in.RawBlobRetentionDays < 0 {
+		return model.SystemSettings{}, fmt.Errorf("%w: raw_blob_retention_days must be >= 0", ErrInvalidArgument)
+	}
+	if in.RawBlobMaxMB < 0 {
+		return model.SystemSettings{}, fmt.Errorf("%w: raw_blob_max_mb must be >= 0", ErrInvalidArgument)
+	}
+	if in.FallbackSilenceThresholdSec <= 0 {
+		in.FallbackSilenceThresholdSec = 1800
+	}
+	enabledStr := "false"
+	if in.FallbackSummaryEnabled {
+		enabledStr = "true"
+	}
+	pairs := map[string]string{
+		"raw_blob_retention_days":        fmt.Sprintf("%d", in.RawBlobRetentionDays),
+		"raw_blob_max_mb":                fmt.Sprintf("%d", in.RawBlobMaxMB),
+		"fallback_summary_enabled":      enabledStr,
+		"fallback_silence_threshold_sec": fmt.Sprintf("%d", in.FallbackSilenceThresholdSec),
+	}
+	for k, v := range pairs {
+		if err := s.SetSetting(ctx, k, v); err != nil {
+			return model.SystemSettings{}, err
+		}
+	}
+	return s.GetSystemSettings(ctx), nil
 }

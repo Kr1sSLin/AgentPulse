@@ -25,7 +25,11 @@ data/
 # Node / Web / Desktop
 node_modules/
 web/dist/
+!server/internal/webdist/dist/
+server/internal/webdist/dist/*
+!server/internal/webdist/dist/index.html
 desktop/src-tauri/target/
+desktop/src-tauri/binaries/agentpulse-*
 
 # Flutter / Mobile
 mobile/build/

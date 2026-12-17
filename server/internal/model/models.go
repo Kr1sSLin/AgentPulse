@@ -42,6 +42,45 @@ const (
 	DeviceStatusOnline  = "online"
 	DeviceStatusOffline = "offline"
 	DeviceStatusRevoked = "revoked"
+
+	// Knowledge Base constants (Phase 3)
+	KBSourceNote     = "note"
+	KBSourceMarkdown = "markdown"
+	KBSourceCurated  = "curated"
+	KBSourcePDF      = "pdf"
+	KBSourceTXT      = "txt"
+	KBSourceWebClip  = "webclip"
+
+	KBOwnerDoc     = "kb_doc"
+	KBOwnerSession = "agent_session"
+
+	KBAskScopeAll          = "all"
+	KBAskScopeKBOnly       = "kb_only"
+	KBAskScopeSessionsOnly = "sessions_only"
+
+	// BYOK LLM Hub constants (Phase 3)
+	LLMProtocolOpenAICompat = "openai_compat"
+	LLMProtocolAnthropic    = "anthropic"
+	LLMProtocolGemini       = "gemini"
+	LLMProtocolOllama       = "ollama"
+
+	LLMSlotQA        = "qa"
+	LLMSlotSummary   = "summary"
+	LLMSlotEmbedding = "embedding"
+
+	// Webhook & Notification constants (Phase 5)
+	WebhookKindNtfy     = "ntfy"
+	WebhookKindFeishu   = "feishu"
+	WebhookKindDingTalk = "dingtalk"
+	WebhookKindTelegram = "telegram"
+	WebhookKindGeneric  = "generic"
+
+	EventMilestoneDue         = "milestone_due"
+	EventMilestoneOverdue     = "milestone_overdue"
+	EventTaskBlocked          = "task_blocked"
+	EventHandoffCreated       = "handoff_created"
+	EventLongSessionCompleted = "long_session_completed"
+	EventSyncError            = "sync_error"
 )
 
 var (
@@ -52,6 +91,12 @@ var (
 	ValidMessageRoles      = []string{MessageRoleUser, MessageRoleAssistant, MessageRoleTool, MessageRoleSystem}
 	ValidMilestoneStatuses = []string{MilestoneStatusPlanned, MilestoneStatusActive, MilestoneStatusCompleted, MilestoneStatusCancelled}
 	ValidProjectStatuses   = []string{ProjectStatusActive, ProjectStatusPaused, ProjectStatusArchived}
+	ValidKBSourceTypes     = []string{KBSourceNote, KBSourceMarkdown, KBSourceCurated, KBSourcePDF, KBSourceTXT, KBSourceWebClip}
+	ValidKBAskScopes       = []string{KBAskScopeAll, KBAskScopeKBOnly, KBAskScopeSessionsOnly}
+	ValidLLMProtocols      = []string{LLMProtocolOpenAICompat, LLMProtocolAnthropic, LLMProtocolGemini, LLMProtocolOllama}
+	ValidLLMSlots          = []string{LLMSlotQA, LLMSlotSummary, LLMSlotEmbedding}
+	ValidWebhookKinds      = []string{WebhookKindNtfy, WebhookKindFeishu, WebhookKindDingTalk, WebhookKindTelegram, WebhookKindGeneric}
+	ValidWebhookEvents     = []string{EventMilestoneDue, EventMilestoneOverdue, EventTaskBlocked, EventHandoffCreated, EventLongSessionCompleted, EventSyncError}
 )
 
 func IsValidAgentType(v string) bool {
@@ -80,6 +125,30 @@ func IsValidMilestoneStatus(v string) bool {
 
 func IsValidProjectStatus(v string) bool {
 	return slices.Contains(ValidProjectStatuses, v)
+}
+
+func IsValidKBSourceType(v string) bool {
+	return slices.Contains(ValidKBSourceTypes, v)
+}
+
+func IsValidKBAskScope(v string) bool {
+	return slices.Contains(ValidKBAskScopes, v)
+}
+
+func IsValidLLMProtocol(v string) bool {
+	return slices.Contains(ValidLLMProtocols, v)
+}
+
+func IsValidLLMSlot(v string) bool {
+	return slices.Contains(ValidLLMSlots, v)
+}
+
+func IsValidWebhookKind(v string) bool {
+	return slices.Contains(ValidWebhookKinds, v)
+}
+
+func IsValidWebhookEvent(v string) bool {
+	return slices.Contains(ValidWebhookEvents, v)
 }
 
 // NormalizeLocalPath standardizes Windows/Unix paths for consistent binding matching.
@@ -487,6 +556,19 @@ type SearchResponse struct {
 	Query       string             `json:"query"`
 	SessionHits []SessionSearchHit `json:"session_hits"`
 	HandoffHits []HandoffSearchHit `json:"handoff_hits"`
+	KBHits      []KBSearchHit      `json:"kb_hits"`
+}
+
+type KBSearchHit struct {
+	ChunkID     string  `json:"chunk_id"`
+	OwnerType   string  `json:"owner_type"`
+	OwnerID     string  `json:"owner_id"`
+	ProjectID   string  `json:"project_id,omitempty"`
+	Title       string  `json:"title"`
+	SourceType  string  `json:"source_type"`
+	HeadingPath string  `json:"heading_path,omitempty"`
+	Snippet     string  `json:"snippet"`
+	Score       float64 `json:"score"`
 }
 
 type SessionSearchHit struct {
@@ -603,4 +685,212 @@ type BackupInfo struct {
 	Path       string `json:"path"`
 	SizeBytes  int64  `json:"size_bytes"`
 	CreatedAt  string `json:"created_at"`
+}
+
+// ==================== Phase 3: Knowledge Base & BYOK LLM Models ====================
+
+type KBDocument struct {
+	ID          string   `json:"id"`
+	ProjectID   string   `json:"project_id,omitempty"`
+	Title       string   `json:"title"`
+	SourceType  string   `json:"source_type"`
+	SourceRef   string   `json:"source_ref,omitempty"`
+	ContentMD   string   `json:"content_md"`
+	Tags        []string `json:"tags"`
+	RawBlobPath string   `json:"raw_blob_path,omitempty"`
+	ChunkCount  int      `json:"chunk_count"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at"`
+}
+
+type KBChunk struct {
+	ID             string            `json:"id"`
+	OwnerType      string            `json:"owner_type"` // kb_doc | agent_session
+	OwnerID        string            `json:"owner_id"`
+	ProjectID      string            `json:"project_id,omitempty"`
+	ChunkIndex     int               `json:"chunk_index"`
+	HeadingPath    string            `json:"heading_path,omitempty"`
+	ContentText    string            `json:"content_text"`
+	EmbeddingModel string            `json:"embedding_model,omitempty"`
+	SourceMeta     map[string]string `json:"source_meta,omitempty"`
+	CreatedAt      string            `json:"created_at"`
+}
+
+type KBCitation struct {
+	Index       int     `json:"index"` // 1-based [1], [2]...
+	ChunkID     string  `json:"chunk_id"`
+	OwnerType   string  `json:"owner_type"` // kb_doc | agent_session
+	OwnerID     string  `json:"owner_id"`   // doc_id or session_id
+	ProjectID   string  `json:"project_id,omitempty"`
+	Title       string  `json:"title"`
+	SourceType  string  `json:"source_type"`
+	SourceRef   string  `json:"source_ref,omitempty"`
+	HeadingPath string  `json:"heading_path,omitempty"`
+	Snippet     string  `json:"snippet"`
+	ContentText string  `json:"content_text"`
+	DeviceID    string  `json:"device_id,omitempty"`
+	AgentType   string  `json:"agent_type,omitempty"`
+	MessageSeq  int     `json:"message_seq,omitempty"`
+	Score       float64 `json:"score"`
+}
+
+type KBQAThread struct {
+	ID        string   `json:"id"`
+	Title     string   `json:"title"`
+	ProjectID string   `json:"project_id,omitempty"`
+	Scope     string   `json:"scope"`
+	Tags      []string `json:"tags"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
+}
+
+type KBQAMessage struct {
+	ID               string       `json:"id"`
+	ThreadID         string       `json:"thread_id"`
+	Role             string       `json:"role"` // user | assistant
+	ContentMD        string       `json:"content_md"`
+	Citations        []KBCitation `json:"citations"`
+	ModelID          string       `json:"model_id,omitempty"`
+	PromptTokens     int          `json:"prompt_tokens,omitempty"`
+	CompletionTokens int          `json:"completion_tokens,omitempty"`
+	CreatedAt        string       `json:"created_at"`
+}
+
+type KBPromoteRequest struct {
+	SessionID     string   `json:"session_id,omitempty"`
+	HandoffID     string   `json:"handoff_id,omitempty"`
+	ProjectID     string   `json:"project_id,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	ContentMD     string   `json:"content_md,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	UseLLMDistill bool     `json:"use_llm_distill"`
+}
+
+type KBAskRequest struct {
+	Query     string   `json:"query"`
+	ThreadID  string   `json:"thread_id,omitempty"`
+	Scope     string   `json:"scope,omitempty"` // all | kb_only | sessions_only
+	ProjectID string   `json:"project_id,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	TopK      int      `json:"top_k,omitempty"`
+}
+
+type KBReindexStatus struct {
+	Running           bool   `json:"running"`
+	Status            string `json:"status"` // idle | running | completed | failed
+	TotalDocs         int    `json:"total_docs"`
+	ProcessedDocs     int    `json:"processed_docs"`
+	TotalSessions     int    `json:"total_sessions"`
+	ProcessedSessions int    `json:"processed_sessions"`
+	TotalChunks       int    `json:"total_chunks"`
+	EmbeddedChunks    int    `json:"embedded_chunks"`
+	EmbeddingModel    string `json:"embedding_model,omitempty"`
+	StartedAt         string `json:"started_at,omitempty"`
+	FinishedAt        string `json:"finished_at,omitempty"`
+	LastError         string `json:"last_error,omitempty"`
+}
+
+type LLMProvider struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Protocol      string            `json:"protocol"` // openai_compat | anthropic | gemini | ollama
+	BaseURL       string            `json:"base_url"`
+	APIKeyMasked  string            `json:"api_key_masked"`
+	HasAPIKey     bool              `json:"has_api_key"`
+	DefaultModel  string            `json:"default_model"`
+	CustomHeaders map[string]string `json:"custom_headers"`
+	Enabled       bool              `json:"enabled"`
+	CreatedAt     string            `json:"created_at"`
+	UpdatedAt     string            `json:"updated_at"`
+}
+
+type LLMModelSlot struct {
+	Slot       string `json:"slot"` // qa | summary | embedding
+	ProviderID string `json:"provider_id"`
+	ModelID    string `json:"model_id"`
+	Dimensions int    `json:"dimensions,omitempty"`
+	UpdatedAt  string `json:"updated_at"`
+}
+
+type LLMSlotsConfig struct {
+	Slots                       []LLMModelSlot `json:"slots"`
+	FallbackSummaryEnabled      bool           `json:"fallback_summary_enabled"`
+	FallbackSilenceThresholdSec int            `json:"fallback_silence_threshold_sec"`
+}
+
+type LLMProviderTestResponse struct {
+	OK         bool   `json:"ok"`
+	LatencyMs  int64  `json:"latency_ms"`
+	ModelID    string `json:"model_id"`
+	Reply      string `json:"reply,omitempty"`
+	Dimensions int    `json:"dimensions,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+type LLMUsageBucket struct {
+	Date             string `json:"date"`
+	Calls            int    `json:"calls"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+}
+
+type LLMUsageModelStat struct {
+	ProviderID       string `json:"provider_id"`
+	ProviderName     string `json:"provider_name"`
+	Slot             string `json:"slot"`
+	ModelID          string `json:"model_id"`
+	Calls            int    `json:"calls"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	TotalTokens      int    `json:"total_tokens"`
+}
+
+type LLMUsageSummary struct {
+	Days             int                 `json:"days"`
+	TotalCalls       int                 `json:"total_calls"`
+	PromptTokens     int                 `json:"prompt_tokens"`
+	CompletionTokens int                 `json:"completion_tokens"`
+	TotalTokens      int                 `json:"total_tokens"`
+	ByDay            []LLMUsageBucket    `json:"by_day"`
+	ByModel          []LLMUsageModelStat `json:"by_model"`
+}
+
+// ==================== Phase 5: Webhooks, Settings & Cleanup Models ====================
+
+type WebhookEndpoint struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Kind            string            `json:"kind"` // ntfy | feishu | dingtalk | telegram | generic
+	TargetURL       string            `json:"target_url"`
+	SecretMasked    string            `json:"secret_masked"`
+	HasSecret       bool              `json:"has_secret"`
+	ExtraConfig     map[string]string `json:"extra_config"`
+	Events          []string          `json:"events"`
+	Enabled         bool              `json:"enabled"`
+	LastTriggeredAt string            `json:"last_triggered_at,omitempty"`
+	LastStatusCode  int               `json:"last_status_code,omitempty"`
+	LastError       string            `json:"last_error,omitempty"`
+	CreatedAt       string            `json:"created_at"`
+	UpdatedAt       string            `json:"updated_at"`
+}
+
+type WebhookTestResponse struct {
+	OK         bool   `json:"ok"`
+	StatusCode int    `json:"status_code"`
+	Error      string `json:"error,omitempty"`
+}
+
+type SystemSettings struct {
+	RawBlobRetentionDays        int  `json:"raw_blob_retention_days"`
+	RawBlobMaxMB                int  `json:"raw_blob_max_mb"`
+	FallbackSummaryEnabled      bool `json:"fallback_summary_enabled"`
+	FallbackSilenceThresholdSec int  `json:"fallback_silence_threshold_sec"`
+}
+
+type CleanupResult struct {
+	DeletedChunks  int   `json:"deleted_chunks"`
+	FreedBytes     int64 `json:"freed_bytes"`
+	RemainingBytes int64 `json:"remaining_bytes"`
+	ExecutedAt     string `json:"executed_at"`
 }

@@ -5,13 +5,28 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${ROOT_DIR}/bin"
 mkdir -p "${BIN_DIR}"
 
+if [[ -f "${ROOT_DIR}/web/package.json" ]]; then
+  echo "==> Building AgentPulse Web Console (React + TypeScript)..."
+  (
+    cd "${ROOT_DIR}/web"
+    if [[ ! -d "node_modules" ]]; then
+      npm install --no-audit --no-fund
+    fi
+    npm run build
+  )
+  echo "==> Syncing web/dist into server/internal/webdist/dist..."
+  rm -rf "${ROOT_DIR}/server/internal/webdist/dist"
+  mkdir -p "${ROOT_DIR}/server/internal/webdist/dist"
+  cp -R "${ROOT_DIR}/web/dist/." "${ROOT_DIR}/server/internal/webdist/dist/"
+fi
+
 TARGETS=(
   "linux amd64 "
   "linux arm64 "
   "windows amd64 .exe"
 )
 
-echo "==> Building AgentPulse Server..."
+echo "==> Building AgentPulse Server (with embedded Web Console)..."
 (
   cd "${ROOT_DIR}/server"
   for entry in "${TARGETS[@]}"; do

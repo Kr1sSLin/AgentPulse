@@ -328,6 +328,29 @@ func (s *Store) UpsertSessionDelta(ctx context.Context, batchID, deviceID, proje
 		return false, 0, err
 	}
 
+	// Trigger RAG indexing and long-session notification outside SQLite transaction.
+	if messagesInserted > 0 {
+		s.fireSessionIngestHook(sessionID)
+		var totalMsgs int
+		if err := s.db.QueryRowContext(ctx, `SELECT message_count FROM agent_sessions WHERE id = ?`, sessionID).Scan(&totalMsgs); err == nil && totalMsgs >= 20 {
+			notifTitle := title
+			if notifTitle == "" {
+				notifTitle = extID
+			}
+			_ = s.InsertNotification(ctx, NotificationInput{
+				Kind:       model.EventLongSessionCompleted,
+				Severity:   "info",
+				Title:      fmt.Sprintf("Long session archived: %s", notifTitle),
+				Body:       fmt.Sprintf("Agent %s session reached %d backed-up turns.", agentType, totalMsgs),
+				ProjectID:  projectID,
+				DeviceID:   deviceID,
+				EntityType: "session",
+				EntityID:   sessionID,
+				DedupeKey:  "long_session_completed:" + sessionID,
+			})
+		}
+	}
+
 	// Ingest optional raw zstd chunk outside SQLite tx (handles its own atomic file write + idempotency)
 	chunkInserted := false
 	if d.RawChunk != nil {
@@ -360,6 +383,7 @@ func (s *Store) Search(ctx context.Context, f SearchFilter) (*model.SearchRespon
 		Query:       query,
 		SessionHits: []model.SessionSearchHit{},
 		HandoffHits: []model.HandoffSearchHit{},
+		KBHits:      []model.KBSearchHit{},
 	}
 
 	ftsExpr := BuildFTSQuery(query)
@@ -477,6 +501,7 @@ func (s *Store) Search(ctx context.Context, f SearchFilter) (*model.SearchRespon
 		}
 	}
 
+	resp.KBHits = s.runKBSearchHook(ctx, query, f.ProjectID, limit)
 	return resp, nil
 }
 

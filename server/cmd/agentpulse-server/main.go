@@ -43,8 +43,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("load jwt secret: %v", err)
 	}
-	// Persist/load master key now so Phase 3 LLM API key encryption uses the same key lifecycle.
-	if _, err := auth.LoadOrCreateKey(filepath.Join(st.DataDir(), "master.key"), os.Getenv("AGENTPULSE_MASTER_KEY")); err != nil {
+	// Persist/load master key for Phase 3 LLM API key & Phase 5 Webhook secret AES-256-GCM encryption.
+	masterKey, err := auth.LoadOrCreateKey(filepath.Join(st.DataDir(), "master.key"), os.Getenv("AGENTPULSE_MASTER_KEY"))
+	if err != nil {
 		log.Fatalf("load master key: %v", err)
 	}
 
@@ -73,19 +74,22 @@ func main() {
 	broker := sse.NewBroker()
 	defer broker.Close()
 
-	apiServer := api.NewServer(st, authMgr, broker)
+	apiServer := api.NewServer(st, authMgr, broker, api.WithMasterKey(masterKey))
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Periodic milestone due/overdue notification checker.
+	// Periodic milestone due/overdue notification checker & optional LLM session fallback summarizer.
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
 	go func() {
 		_ = st.CheckMilestoneNotifications(bgCtx)
-		ticker := time.NewTicker(15 * time.Minute)
+		if apiServer.LLM() != nil {
+			_, _ = apiServer.LLM().RunFallbackSummaryPass(bgCtx)
+		}
+		ticker := time.NewTicker(5 * time.Minute)
 		defer ticker.Stop()
 		for {
 			select {
@@ -93,6 +97,9 @@ func main() {
 				return
 			case <-ticker.C:
 				_ = st.CheckMilestoneNotifications(bgCtx)
+				if apiServer.LLM() != nil {
+					_, _ = apiServer.LLM().RunFallbackSummaryPass(bgCtx)
+				}
 			}
 		}
 	}()

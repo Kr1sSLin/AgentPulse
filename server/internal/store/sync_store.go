@@ -39,18 +39,38 @@ func (s *Store) InsertNotification(ctx context.Context, in NotificationInput) er
 	if severity == "" {
 		severity = "info"
 	}
-	_, err := s.db.ExecContext(ctx, `
+	evID := s.NewULID()
+	now := NowUTC()
+	kind := strings.TrimSpace(in.Kind)
+	title := strings.TrimSpace(in.Title)
+	body := strings.TrimSpace(in.Body)
+	res, err := s.db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO notification_events(
 			id, kind, severity, title, body, project_id, device_id,
 			entity_type, entity_id, dedupe_key, is_read, created_at
 		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		s.NewULID(), strings.TrimSpace(in.Kind), severity, strings.TrimSpace(in.Title), strings.TrimSpace(in.Body),
+		evID, kind, severity, title, body,
 		NullableString(in.ProjectID), NullableString(in.DeviceID),
 		strings.TrimSpace(in.EntityType), strings.TrimSpace(in.EntityID),
-		NullableString(in.DedupeKey), NowUTC(),
+		NullableString(in.DedupeKey), now,
 	)
 	if err != nil {
 		return fmt.Errorf("insert notification: %w", err)
+	}
+	if affected, _ := res.RowsAffected(); affected > 0 {
+		s.fireNotificationHook(model.NotificationEvent{
+			ID:         evID,
+			Kind:       kind,
+			Severity:   severity,
+			Title:      title,
+			Body:       body,
+			ProjectID:  strings.TrimSpace(in.ProjectID),
+			DeviceID:   strings.TrimSpace(in.DeviceID),
+			EntityType: strings.TrimSpace(in.EntityType),
+			EntityID:   strings.TrimSpace(in.EntityID),
+			IsRead:     false,
+			CreatedAt:  now,
+		})
 	}
 	return nil
 }

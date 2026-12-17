@@ -1,44 +1,108 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/agentpulse/server/internal/auth"
+	"github.com/agentpulse/server/internal/contracts"
+	"github.com/agentpulse/server/internal/kb"
+	"github.com/agentpulse/server/internal/llm"
 	"github.com/agentpulse/server/internal/model"
+	"github.com/agentpulse/server/internal/notify"
 	"github.com/agentpulse/server/internal/sse"
 	"github.com/agentpulse/server/internal/store"
+	"github.com/agentpulse/server/internal/webdist"
 )
 
 const maxJSONBodyBytes = 32 * 1024 * 1024 // 32 MiB (accommodates sync batches with raw zstd chunks)
 
-// Server wires all REST and SSE endpoints for AgentPulse.
+// ServerOption configures optional dependencies on Server.
+type ServerOption func(*serverConfig)
+
+type serverConfig struct {
+	masterKey []byte
+}
+
+// WithMasterKey supplies an explicit 32-byte master key for AES-256-GCM secret encryption.
+func WithMasterKey(key []byte) ServerOption {
+	return func(c *serverConfig) {
+		c.masterKey = key
+	}
+}
+
+// Server wires all REST, SSE, Knowledge Base, LLM Hub, Webhook, and embedded Web SPA endpoints for AgentPulse.
 type Server struct {
 	store  *store.Store
 	auth   *auth.Manager
 	mw     *auth.Middleware
 	broker *sse.Broker
+	box    *auth.SecretBox
+	llm    contracts.LLMGateway
+	kb     contracts.KBEngine
+	notify contracts.WebhookDispatcher
 	mux    *http.ServeMux
 }
 
-func NewServer(st *store.Store, authMgr *auth.Manager, broker *sse.Broker) *Server {
+func NewServer(st *store.Store, authMgr *auth.Manager, broker *sse.Broker, opts ...ServerOption) *Server {
 	if broker == nil {
 		broker = sse.NewBroker()
 	}
+	var cfg serverConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	masterKey := cfg.masterKey
+	if len(masterKey) == 0 && st != nil {
+		masterKey, _ = auth.LoadOrCreateKey(filepath.Join(st.DataDir(), "master.key"), "")
+	}
+	box := auth.NewSecretBox(masterKey)
+
+	llmSvc := llm.NewService(st, box, broker)
+	notifySvc := notify.NewService(st, box)
+	kbSvc := kb.NewService(st, llmSvc, broker)
+
 	s := &Server{
 		store:  st,
 		auth:   authMgr,
 		mw:     auth.NewMiddleware(authMgr, st),
 		broker: broker,
+		box:    box,
+		llm:    llmSvc,
+		kb:     kbSvc,
+		notify: notifySvc,
 		mux:    http.NewServeMux(),
 	}
+
+	if st != nil {
+		st.SetNotificationHook(func(ev model.NotificationEvent) {
+			broker.Publish("notification.created", ev)
+			go notifySvc.NotifyEvent(context.Background(), ev)
+		})
+		st.SetSessionIngestHook(func(sessionID string) {
+			_ = kbSvc.IndexSession(context.Background(), sessionID)
+		})
+		st.SetKBSearchHook(func(ctx context.Context, query, projectID string, limit int) ([]model.KBSearchHit, error) {
+			return kbSvc.SearchChunks(ctx, query, projectID, limit)
+		})
+	}
+
 	s.registerRoutes()
 	return s
+}
+
+// LLM returns the configured LLMGateway (used by background workers such as fallback session summarization).
+func (s *Server) LLM() contracts.LLMGateway {
+	return s.llm
 }
 
 func (s *Server) Handler() http.Handler {
@@ -103,13 +167,30 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/sync/push", s.mw.RequireAdminOrDevice(s.handleSyncPush))
 	s.mux.HandleFunc("GET /api/v1/sync/pull", s.mw.RequireAdminOrDevice(s.handleSyncPull))
 
-	// Dashboard, Timeline, Notifications, SSE, Admin Backup
+	// Dashboard, Timeline, Notifications, SSE, System Settings & Admin Maintenance
 	s.mux.HandleFunc("GET /api/v1/dashboard/overview", s.mw.RequireAdmin(s.handleDashboardOverview))
 	s.mux.HandleFunc("GET /api/v1/timeline", s.mw.RequireAdmin(s.handleTimeline))
 	s.mux.HandleFunc("GET /api/v1/notifications", s.mw.RequireAdmin(s.handleListNotifications))
 	s.mux.HandleFunc("POST /api/v1/notifications/read", s.mw.RequireAdmin(s.handleMarkNotificationsRead))
 	s.mux.HandleFunc("GET /api/v1/events/stream", s.mw.RequireAdminSSE(s.handleEventStream))
+	s.mux.HandleFunc("GET /api/v1/settings", s.mw.RequireAdmin(s.handleGetSettings))
+	s.mux.HandleFunc("PUT /api/v1/settings", s.mw.RequireAdmin(s.handleUpdateSettings))
 	s.mux.HandleFunc("POST /api/v1/admin/backup", s.mw.RequireAdmin(s.handleAdminBackup))
+	s.mux.HandleFunc("POST /api/v1/admin/cleanup", s.mw.RequireAdmin(s.handleAdminCleanup))
+
+	// Phase 3 & Phase 5 modular route registration
+	if s.llm != nil {
+		s.llm.RegisterRoutes(s.mux, s.mw)
+	}
+	if s.kb != nil {
+		s.kb.RegisterRoutes(s.mux, s.mw)
+	}
+	if s.notify != nil {
+		s.notify.RegisterRoutes(s.mux, s.mw)
+	}
+
+	// Phase 2 embedded React/TS Web Console & SPA fallback
+	s.mux.Handle("/", webdist.NewSPAHandler())
 }
 
 func corsMiddleware(next http.Handler) http.Handler {

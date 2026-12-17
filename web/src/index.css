@@ -1,0 +1,79 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --surface-bg: #f8fafc;
+    --surface-panel: #ffffff;
+    --surface-border: #e2e8f0;
+  }
+
+  .dark {
+    --surface-bg: #090d16;
+    --surface-panel: #0f1624;
+    --surface-border: #1e293b;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(100, 116, 139, 0.35);
+    border-radius: 9999px;
+  }
+}
+
+@layer components {
+  .ap-card {
+    @apply rounded-xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800/90 dark:bg-[#0f1624];
+  }
+
+  .ap-card-subtle {
+    @apply rounded-lg border border-slate-200/80 bg-slate-50/80 dark:border-slate-800/80 dark:bg-slate-900/60;
+  }
+
+  .ap-input {
+    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100 dark:placeholder:text-slate-500;
+  }
+
+  .ap-select {
+    @apply rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-100;
+  }
+
+  .ap-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .ap-btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800;
+  }
+
+  .ap-btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm font-medium text-rose-600 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-rose-400;
+  }
+}
+
+@keyframes pulse-highlight {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.25);
+  }
+}
+
+.ap-highlight-turn {
+  animation: pulse-highlight 1.2s ease-in-out 2;
+}

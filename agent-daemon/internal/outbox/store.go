@@ -262,6 +262,11 @@ func (s *Store) Enqueue(id, kind string, payload any) (string, error) {
 
 // EnqueueWithCursor atomically enqueues an outbox event AND advances the corresponding file cursor.
 func (s *Store) EnqueueWithCursor(id, kind string, payload any, filePath string, byteOffset int64, lastSeq int) (string, error) {
+	return s.EnqueueWithCursorAt(id, kind, payload, filePath, byteOffset, lastSeq, time.Now().UTC())
+}
+
+// EnqueueWithCursorAt is like EnqueueWithCursor with an explicit reference clock (for deterministic backoff tests).
+func (s *Store) EnqueueWithCursorAt(id, kind string, payload any, filePath string, byteOffset int64, lastSeq int, refNow time.Time) (string, error) {
 	if id == "" {
 		id = NewULID()
 	}
@@ -269,7 +274,7 @@ func (s *Store) EnqueueWithCursor(id, kind string, payload any, filePath string,
 	if err != nil {
 		return "", fmt.Errorf("marshal outbox payload: %w", err)
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := refNow.UTC().Format(time.RFC3339)
 
 	tx, err := s.db.Begin()
 	if err != nil {

@@ -489,6 +489,19 @@ func (s *Store) CreateTask(ctx context.Context, in CreateTaskInput) (*model.Task
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if t.Status == model.TaskStatusBlocked {
+		_ = s.InsertNotification(ctx, NotificationInput{
+			Kind:       model.EventTaskBlocked,
+			Severity:   "warning",
+			Title:      fmt.Sprintf("Task blocked: %s", t.Title),
+			Body:       strings.TrimSpace(in.Note),
+			ProjectID:  t.ProjectID,
+			DeviceID:   in.ActorDeviceID,
+			EntityType: "task",
+			EntityID:   t.ID,
+			DedupeKey:  fmt.Sprintf("task_blocked:%s:%d", t.ID, t.Version),
+		})
+	}
 	return t, nil
 }
 
@@ -727,6 +740,19 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in UpdateTaskInput) (
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	if prevStatus != model.TaskStatusBlocked && existing.Status == model.TaskStatusBlocked {
+		_ = s.InsertNotification(ctx, NotificationInput{
+			Kind:       model.EventTaskBlocked,
+			Severity:   "warning",
+			Title:      fmt.Sprintf("Task blocked: %s", existing.Title),
+			Body:       strings.TrimSpace(in.Note),
+			ProjectID:  existing.ProjectID,
+			DeviceID:   in.ActorDeviceID,
+			EntityType: "task",
+			EntityID:   existing.ID,
+			DedupeKey:  fmt.Sprintf("task_blocked:%s:%d", existing.ID, existing.Version),
+		})
 	}
 	return existing, nil
 }

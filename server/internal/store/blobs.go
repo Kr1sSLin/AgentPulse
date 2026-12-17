@@ -294,3 +294,81 @@ func (s *Store) StreamSessionRaw(ctx context.Context, sessionID, filename, forma
 
 	return resolvedName, nil
 }
+
+// CleanupRawBlobs deletes expired or over-quota raw zstd session chunks while preserving
+// normalized session_messages, handoff_snapshots, and kb_documents (PRD Section 7.3).
+func (s *Store) CleanupRawBlobs(ctx context.Context, retentionDays int, maxMB int) (*model.CleanupResult, error) {
+	type chunkRow struct {
+		id             string
+		sessionID      string
+		compressedSize int64
+		blobPath       string
+		createdAt      string
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, session_id, compressed_size_bytes, blob_path, created_at
+		FROM blob_chunks
+		ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("query blob_chunks for cleanup: %w", err)
+	}
+	var all []chunkRow
+	var totalBytes int64
+	for rows.Next() {
+		var r chunkRow
+		if err := rows.Scan(&r.id, &r.sessionID, &r.compressedSize, &r.blobPath, &r.createdAt); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		totalBytes += r.compressedSize
+		all = append(all, r)
+	}
+	_ = rows.Close()
+
+	cutoff := ""
+	if retentionDays > 0 {
+		cutoff = NowUTC()[:0] // reset
+		cutoff = s.retentionCutoff(retentionDays)
+	}
+	maxBytes := int64(maxMB) * 1024 * 1024
+
+	var deletedChunks int
+	var freedBytes int64
+	affectedSessions := make(map[string]struct{})
+
+	for _, c := range all {
+		expired := cutoff != "" && c.createdAt < cutoff
+		overQuota := maxMB > 0 && (totalBytes-freedBytes) > maxBytes
+		if !expired && !overQuota {
+			continue
+		}
+		fullPath := filepath.Join(s.dataDir, filepath.FromSlash(c.blobPath))
+		_ = os.Remove(fullPath)
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM blob_chunks WHERE id = ?`, c.id); err == nil {
+			deletedChunks++
+			freedBytes += c.compressedSize
+			affectedSessions[c.sessionID] = struct{}{}
+		}
+	}
+
+	now := NowUTC()
+	for sid := range affectedSessions {
+		_, _ = s.db.ExecContext(ctx, `
+			UPDATE agent_sessions
+			SET raw_size_bytes = COALESCE((SELECT SUM(raw_size_bytes) FROM blob_chunks WHERE session_id = ?), 0),
+			    compressed_size_bytes = COALESCE((SELECT SUM(compressed_size_bytes) FROM blob_chunks WHERE session_id = ?), 0),
+			    updated_at = ?
+			WHERE id = ?`, sid, sid, now, sid)
+	}
+
+	return &model.CleanupResult{
+		DeletedChunks:  deletedChunks,
+		FreedBytes:     freedBytes,
+		RemainingBytes: max(int64(0), totalBytes-freedBytes),
+		ExecutedAt:     now,
+	}, nil
+}
+
+func (s *Store) retentionCutoff(days int) string {
+	return timeNowUTCAddDays(-days)
+}

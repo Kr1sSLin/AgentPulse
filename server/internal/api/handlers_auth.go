@@ -2,11 +2,13 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/agentpulse/server/internal/auth"
+	"github.com/agentpulse/server/internal/model"
 	"github.com/agentpulse/server/internal/store"
 )
 
@@ -259,7 +261,25 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
-// ==================== Admin Backup ====================
+// ==================== Admin Backup, Settings & Cleanup ====================
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.store.GetSystemSettings(r.Context()))
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var req model.SystemSettings
+	if err := decodeJSON(r, &req); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	updated, err := s.store.UpdateSystemSettings(r.Context(), req)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
 
 func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 	info, err := s.store.CreateBackup(r.Context())
@@ -268,4 +288,38 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleAdminCleanup(w http.ResponseWriter, r *http.Request) {
+	cfg := s.store.GetSystemSettings(r.Context())
+	var req struct {
+		RetentionDays *int `json:"retention_days"`
+		MaxRawMB      *int `json:"max_raw_mb"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		var bodyBytes []byte
+		bodyBytes, _ = io.ReadAll(io.LimitReader(r.Body, 64*1024))
+		if len(strings.TrimSpace(string(bodyBytes))) > 0 {
+			r.Body = io.NopCloser(strings.NewReader(string(bodyBytes)))
+			if err := decodeJSON(r, &req); err != nil {
+				writeStoreError(w, err)
+				return
+			}
+		}
+	}
+	days := cfg.RawBlobRetentionDays
+	maxMB := cfg.RawBlobMaxMB
+	if req.RetentionDays != nil {
+		days = *req.RetentionDays
+	}
+	if req.MaxRawMB != nil {
+		maxMB = *req.MaxRawMB
+	}
+	res, err := s.store.CleanupRawBlobs(r.Context(), days, maxMB)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
